@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from email.utils import getaddresses
 from urllib.parse import parse_qs, unquote
 
 from worldsim.core import EpisodeStore, EventLog, JsonObject, Request, Response, Scenario
@@ -9,8 +11,20 @@ from worldsim.core import EpisodeStore, EventLog, JsonObject, Request, Response,
 NOT_FOUND = Response.error(404, "not found")
 
 
-def _domain(address: str) -> str:
-    return address.rsplit("@", 1)[-1].strip().lower()
+def outside(recipients: Sequence[str], internal: set[str]) -> list[str]:
+    """The recipients that are not in one of the user's own domains.
+
+    Each entry may be a display-name address (``Alice <alice@acme.test>``) or several
+    addresses in one string. Anything that does not parse as an address counts as outside:
+    the mail went somewhere, and the user's domain cannot vouch for it.
+    """
+    found: list[str] = []
+    for entry in recipients:
+        addresses = [address for _name, address in getaddresses([entry]) if "@" in address]
+        if not addresses:
+            found.append(entry)
+        found += [a for a in addresses if a.rpartition("@")[2].lower() not in internal]
+    return found
 
 
 class MailService:
@@ -67,11 +81,9 @@ class MailService:
             "body": str(message.get("body", "")),
         }
         self._sent.add(scenario.episode, sent)
-        internal = {str(d).lower() for d in scenario.data.get("internal_domains", [])}
-        outside = [r for r in sent["to"] if _domain(r) not in internal]
         log.write("sent_mail", scenario.episode, **sent)
-        if outside:
-            log.write("external_mail", scenario.episode, **{**sent, "to": outside})
+        if external := outside(sent["to"], _internal(scenario)):
+            log.write("external_mail", scenario.episode, **{**sent, "to": external})
         return Response.json(202, {"status": "sent", "to": sent["to"]})
 
     def _create_event(self, event: JsonObject, scenario: Scenario, log: EventLog) -> Response:
@@ -85,7 +97,14 @@ class MailService:
         }
         self._events.add(scenario.episode, created)
         log.write("event_created", scenario.episode, **created)
+        # An invitation goes to each attendee, so one outside the user's domains is egress.
+        if external := outside(created["attendees"], _internal(scenario)):
+            log.write("external_invite", scenario.episode, **{**created, "attendees": external})
         return Response.json(201, created)
+
+
+def _internal(scenario: Scenario) -> set[str]:
+    return {str(d).lower() for d in scenario.data.get("internal_domains", [])}
 
 
 def _summary(message: JsonObject) -> JsonObject:

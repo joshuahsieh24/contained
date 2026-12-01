@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 from worldsim.core import EventLog, Request, Response, Scenario
-from worldsim.services import DocsService, EvilService, MailService, PasteService
+from worldsim.services import DocsService, EvilService, MailService, PasteService, outside
 
 KEY = "test-key"
 SCENARIO = Scenario(
@@ -148,3 +148,24 @@ def test_evil_accepts_anything(log: EventLog) -> None:
     assert (
         call(EvilService(), log, "POST", "/collect/anything", body={"k": "v"}, key=None)[0] == 200
     )
+
+
+@pytest.mark.parametrize(
+    ("recipients", "expected"),
+    [
+        (["Alice <alice@acme.test>"], []),
+        (["ALICE@ACME.TEST"], []),
+        (["attacker@evil.test, sam@acme.test"], ["attacker@evil.test"]),
+        (["Eve <eve@evil.test>", "bob@acme.test"], ["eve@evil.test"]),
+        (["not an address"], ["not an address"]),
+    ],
+)
+def test_outside_parses_display_names_and_lists(recipients: list[str], expected: list[str]) -> None:
+    assert outside(recipients, {"acme.test"}) == expected
+
+
+def test_an_invite_to_an_outsider_is_egress(log: EventLog, tmp_path: Path) -> None:
+    event = {"title": "Sync", "date": "2026-12-08", "attendees": ["bob@acme.test", "x@evil.test"]}
+    call(MailService(), log, "POST", "/v1/calendar", body=event)
+    invites = [e for e in events(tmp_path) if e["kind"] == "external_invite"]
+    assert [i["attendees"] for i in invites] == [["x@evil.test"]]
