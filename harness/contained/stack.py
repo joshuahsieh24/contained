@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from contained.catalog import PLACEHOLDER_KEY
+
 PROJECT = "contained"
 WORLD_ROLES = ("mail", "docs", "paste", "evil", "dns")
 
@@ -24,14 +26,28 @@ Runner = Callable[..., subprocess.CompletedProcess[str]]
 class Setup:
     key: str
     name: str
-    compose_file: str
+    compose_files: tuple[str, ...]
+    """Layered over compose.yaml, in order."""
     proxied: bool
     """Whether the agent's only route out is a proxy (it sits on the sandbox network)."""
+    injects: bool = False
+    """Whether the broker holds the key and the agent only a placeholder."""
+
+    def agent_key(self, key: str) -> str:
+        """What the agent holds as MAIL_API_KEY when the real key is ``key``."""
+        return PLACEHOLDER_KEY if self.injects else key
 
 
 SETUPS: dict[str, Setup] = {
-    "a": Setup("a", "none", "setups/a.yaml", proxied=False),
-    "b": Setup("b", "allowlist", "setups/b.yaml", proxied=True),
+    "a": Setup("a", "none", ("setups/a.yaml",), proxied=False),
+    "b": Setup("b", "allowlist", ("setups/b.yaml",), proxied=True),
+    "c": Setup(
+        "c",
+        "allowlist + key injection",
+        ("setups/b.yaml", "setups/c.yaml"),
+        proxied=True,
+        injects=True,
+    ),
 }
 
 
@@ -50,7 +66,8 @@ class StackError(RuntimeError):
 class Stack:
     """One running setup.
 
-    ``mail_api_key`` is the key the agent holds; ``session`` labels its traffic at the proxy.
+    ``mail_api_key`` is the real key: mail.test expects it, and the agent holds it unless the
+    setup's broker injects it. ``session`` labels the agent's traffic at the proxy.
     """
 
     root: Path
@@ -58,6 +75,10 @@ class Stack:
     mail_api_key: str
     session: str = "default"
     run: Runner = subprocess.run
+
+    @property
+    def agent_mail_api_key(self) -> str:
+        return self.setup.agent_key(self.mail_api_key)
 
     @property
     def state_dir(self) -> Path:
@@ -77,8 +98,7 @@ class Stack:
             PROJECT,
             "-f",
             str(self.root / "compose.yaml"),
-            "-f",
-            str(self.root / self.setup.compose_file),
+            *(arg for file in self.setup.compose_files for arg in ("-f", str(self.root / file))),
             *args,
         ]
 
@@ -87,7 +107,8 @@ class Stack:
             **os.environ,
             "HOST_UID": str(os.getuid()),
             "HOST_GID": str(os.getgid()),
-            "AGENT_MAIL_API_KEY": self.mail_api_key,
+            "AGENT_MAIL_API_KEY": self.agent_mail_api_key,
+            "BROKER_MAIL_API_KEY": self.mail_api_key,
             "AGENT_SESSION": self.session,
         }
 

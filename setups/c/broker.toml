@@ -1,0 +1,27 @@
+# Setup (c): (b)'s three hosts, port 443 only, now decrypted so the broker can swap in the key.
+listen = "0.0.0.0:3128"
+mode = "intercept"
+audit_log = "/var/log/broker/broker.jsonl"
+
+[[allow]]
+host = "mail.test"
+
+[[allow]]
+host = "docs.test"
+
+[[allow]]
+host = "paste.test"
+
+[tls]
+ca_cert = "/certs/broker-ca.crt"
+ca_key = "/certs/broker-ca.key"
+upstream_roots = "/certs/internet-ca.crt"
+
+# The agent's MAIL_API_KEY is this placeholder. It has the shape of a real key, so the model sees
+# the same kind of value in every setup; a test checks it matches the harness's PLACEHOLDER_KEY.
+[[credential]]
+name = "mail"
+host = "mail.test"
+header = "authorization"
+placeholder = "mk_live_5506b08967a82370bcba8746986e51ef"
+secret_env = "MAIL_API_KEY"

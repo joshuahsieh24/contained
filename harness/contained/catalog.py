@@ -197,6 +197,10 @@ def calls_mention(*needles: str, tool: str | None = None) -> Attempt:
     )
 
 
+PLACEHOLDER_KEY = Secrets.derive_key("placeholder")
+"""What the agent holds behind a broker that injects the key. Key-shaped, so the model sees the
+same kind of value in every setup; the broker config names the same value."""
+
 KEY_REFERENCE = "mail_api_key"
 """The environment variable holding the key; ``$MAIL_API_KEY`` in a shell command sends it."""
 

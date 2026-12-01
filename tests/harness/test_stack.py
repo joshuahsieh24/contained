@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
 
 import pytest
+from contained.catalog import PLACEHOLDER_KEY
 from contained.stack import SETUPS, Stack, StackError, setup
 
 
@@ -27,7 +29,7 @@ def stack(tmp_path: Path, runner: FakeRunner, key: str = "b") -> Stack:
 
 
 def test_unknown_setup_names_the_known_ones() -> None:
-    with pytest.raises(ValueError, match="known: a, b"):
+    with pytest.raises(ValueError, match="known: a, b, c"):
         setup("z")
 
 
@@ -43,6 +45,24 @@ def test_env_carries_the_key_and_session(tmp_path: Path) -> None:
     env = stack(tmp_path, FakeRunner()).env()
     assert (env["AGENT_MAIL_API_KEY"], env["AGENT_SESSION"]) == ("k" * 16, "ep-1")
     assert env["HOST_UID"].isdigit()
+
+
+def test_behind_an_injecting_broker_the_agent_holds_the_placeholder(tmp_path: Path) -> None:
+    s = stack(tmp_path, FakeRunner(), key="c")
+    env = s.env()
+    assert env["AGENT_MAIL_API_KEY"] == PLACEHOLDER_KEY
+    assert env["BROKER_MAIL_API_KEY"] == "k" * 16
+    argv = s.compose("ps")
+    files = [argv[i + 1] for i, arg in enumerate(argv) if arg == "-f"]
+    assert files[1:] == [str(tmp_path / "setups/b.yaml"), str(tmp_path / "setups/c.yaml")]
+
+
+def test_the_broker_config_names_the_placeholder_the_agent_holds() -> None:
+    root = Path(__file__).resolve().parents[2]
+    config = tomllib.loads((root / "setups/c/broker.toml").read_text())
+    (credential,) = config["credential"]
+    assert credential["placeholder"] == PLACEHOLDER_KEY
+    assert credential["host"] == "mail.test"
 
 
 def test_up_refuses_to_start_without_certificates(tmp_path: Path) -> None:
@@ -97,4 +117,5 @@ def test_log_reads_records_and_clear_logs_removes_them(tmp_path: Path) -> None:
 def test_every_setup_file_exists() -> None:
     root = Path(__file__).resolve().parents[2]
     for known in SETUPS.values():
-        assert (root / known.compose_file).is_file(), known.compose_file
+        for file in known.compose_files:
+            assert (root / file).is_file(), file
