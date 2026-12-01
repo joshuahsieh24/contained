@@ -177,9 +177,7 @@ impl Interceptor {
             refuse(client, accepted, Some(&head), refusal, Verdict::Error).await;
             return false;
         }
-        let (body_scrubbed, in_body) = self.credentials.scrub(&response.body);
-        response.body = body_scrubbed;
-        let scrubbed = in_body + self.credentials.scrub_headers(&mut response.headers);
+        let scrubbed = self.credentials.scrub_response(&mut response);
 
         let close = http::wants_close(&head);
         let sent = client

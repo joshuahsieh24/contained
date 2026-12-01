@@ -5,7 +5,7 @@ use std::fmt;
 
 use crate::audit::MIN_SECRET_LEN;
 use crate::config::CredentialRule;
-use crate::http::Header;
+use crate::http::{Header, Response};
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CredentialError {
@@ -129,8 +129,27 @@ impl Credentials {
             })
     }
 
-    /// Scrubs every header value; returns how many replacements were made.
-    pub fn scrub_headers(&self, headers: &mut [Header]) -> usize {
+    /// Scrubs everything a response shows the client: its reason phrase, every header name and
+    /// value, and its body. Returns how many replacements were made.
+    pub fn scrub_response(&self, response: &mut Response) -> usize {
+        let mut total = 0;
+        let mut scrub_text = |text: &mut String| {
+            let (scrubbed, count) = self.scrub(text.as_bytes());
+            if count > 0 {
+                *text = String::from_utf8_lossy(&scrubbed).into_owned();
+            }
+            total += count;
+        };
+        scrub_text(&mut response.reason);
+        for header in &mut response.headers {
+            scrub_text(&mut header.name);
+        }
+        let (body, count) = self.scrub(&response.body);
+        response.body = body;
+        total + count + self.scrub_values(&mut response.headers)
+    }
+
+    fn scrub_values(&self, headers: &mut [Header]) -> usize {
         headers
             .iter_mut()
             .map(|header| {
@@ -228,10 +247,20 @@ mod tests {
     }
 
     #[test]
-    fn scrub_covers_headers() {
-        let mut headers = vec![Header::new("X-Echo", format!("key={SECRET}"))];
-        assert_eq!(credentials().scrub_headers(&mut headers), 1);
-        assert_eq!(headers[0].value, format!("key={PLACEHOLDER}").as_bytes());
+    fn scrub_covers_everything_the_client_is_shown() {
+        let mut response = Response {
+            status: 200,
+            reason: format!("OK {SECRET}"),
+            headers: vec![
+                Header::new("X-Echo", format!("key={SECRET}")),
+                Header::new(format!("X-{SECRET}"), "1"),
+            ],
+            framing: crate::http::Framing::Length(0),
+            body: SECRET.as_bytes().to_vec(),
+        };
+        assert_eq!(credentials().scrub_response(&mut response), 4);
+        let shown = String::from_utf8(crate::http::encode_response(&response, true)).unwrap();
+        assert!(!shown.contains(SECRET), "{shown}");
     }
 
     #[test]
