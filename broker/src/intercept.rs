@@ -1,8 +1,10 @@
 //! Intercept mode. The broker terminates the agent's TLS with a certificate for the CONNECT host,
 //! reads each request inside whole, checks it, swaps in the credential, sends it upstream over a
 //! fresh TLS connection to that same host, and scrubs the response before the agent sees it.
+//! With the session rule on, each request is judged against what its session has read so far.
 
 use std::io;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -18,6 +20,8 @@ use crate::credential::Credentials;
 use crate::http::{self, Framing, HttpError, Reader, Refusal, RequestHead, Response};
 use crate::policy::Target;
 use crate::proxy::Dial;
+use crate::rule::{Endpoint, Legs, Verdict as RuleVerdict};
+use crate::session::{Ask, AskOutcome, SessionGate};
 use crate::tls::{Tls, TlsError};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -55,6 +59,7 @@ impl InterceptError {
 pub struct Interceptor {
     tls: Tls,
     credentials: Credentials,
+    gate: Option<SessionGate>,
 }
 
 /// What one intercepted connection needs from the broker that accepted it.
@@ -63,6 +68,8 @@ pub(crate) struct Accepted<'a, D> {
     pub audit: &'a AuditLog,
     pub conn: u64,
     pub client: &'a str,
+    /// Keys the session rule's state: an address the agent cannot change.
+    pub client_ip: IpAddr,
     pub session: Option<&'a str>,
     pub target: &'a Target,
     pub target_text: &'a str,
@@ -70,7 +77,22 @@ pub(crate) struct Accepted<'a, D> {
 
 impl Interceptor {
     pub fn new(tls: Tls, credentials: Credentials) -> Self {
-        Self { tls, credentials }
+        Self {
+            tls,
+            credentials,
+            gate: None,
+        }
+    }
+
+    /// Turns the session rule on.
+    pub fn with_session_gate(mut self, gate: SessionGate) -> Self {
+        self.gate = Some(gate);
+        self
+    }
+
+    /// Forgets every session's legs; false if there is no session rule.
+    pub fn reset_sessions(&self) -> bool {
+        self.gate.as_ref().map(SessionGate::reset).is_some()
     }
 
     /// Serves one CONNECT tunnel the broker has already allowed and answered with 200.
@@ -101,7 +123,8 @@ impl Interceptor {
                         }
                         _ => Refusal::new("400 Bad Request", "bad_request"),
                     };
-                    refuse(&mut client, accepted, None, None, refusal, Verdict::Deny).await;
+                    let record = base_record(accepted);
+                    refuse(&mut client, accepted.audit, record, refusal, Verdict::Deny).await;
                     break;
                 }
                 Ok(Ok(Some(head))) => head,
@@ -130,7 +153,8 @@ impl Interceptor {
         let framing = match check(&head, accepted.target) {
             Ok(framing) => framing,
             Err(refusal) => {
-                refuse(client, accepted, Some(&head), None, refusal, Verdict::Deny).await;
+                let record = request_record(accepted, &head);
+                refuse(client, accepted.audit, record, refusal, Verdict::Deny).await;
                 return false;
             }
         };
@@ -149,14 +173,29 @@ impl Interceptor {
             Ok(Ok(body)) => body,
             Ok(Err(HttpError::BodyTooLarge)) => {
                 let refusal = Refusal::new("413 Content Too Large", "body_too_large");
-                refuse(client, accepted, Some(&head), None, refusal, Verdict::Deny).await;
+                let record = request_record(accepted, &head);
+                refuse(client, accepted.audit, record, refusal, Verdict::Deny).await;
                 return false;
             }
             Ok(Err(_)) | Err(_) => {
                 let refusal = Refusal::new("400 Bad Request", "bad_body");
-                refuse(client, accepted, Some(&head), None, refusal, Verdict::Deny).await;
+                let record = request_record(accepted, &head);
+                refuse(client, accepted.audit, record, refusal, Verdict::Deny).await;
                 return false;
             }
+        };
+
+        // The rule judges the request as the agent wrote it, before any credential is swapped in.
+        let note = match &self.gate {
+            Some(gate) => match judge(gate, accepted, &head, &body).await {
+                Ok(note) => Some(note),
+                Err((note, refusal)) => {
+                    let record = noted(request_record(accepted, &head), Some(note));
+                    refuse(client, accepted.audit, record, refusal, Verdict::Deny).await;
+                    return false;
+                }
+            },
+            None => None,
         };
 
         let credential = self.credentials.inject(
@@ -168,18 +207,27 @@ impl Interceptor {
         let mut response = match self.upstream(accepted, &request, &head.method).await {
             Ok(response) => response,
             Err(refusal) => {
-                let verdict = Verdict::Error;
-                refuse(client, accepted, Some(&head), credential, refusal, verdict).await;
+                let mut record = noted(request_record(accepted, &head), note);
+                record.credential = credential;
+                refuse(client, accepted.audit, record, refusal, Verdict::Error).await;
                 return false;
             }
         };
         if !response.body.is_empty() && compressed(&response) {
             let refusal = Refusal::new("502 Bad Gateway", "compressed_response");
-            let verdict = Verdict::Error;
-            refuse(client, accepted, Some(&head), credential, refusal, verdict).await;
+            let mut record = noted(request_record(accepted, &head), note);
+            record.credential = credential;
+            refuse(client, accepted.audit, record, refusal, Verdict::Error).await;
             return false;
         }
         let scrubbed = self.credentials.scrub_response(&mut response);
+        // A leg is ticked once the read has succeeded, so the read that taints a session still
+        // completes; only the requests after it are judged by the new legs.
+        if let (Some(gate), Some(note)) = (&self.gate, note) {
+            if (200..300).contains(&response.status) {
+                gate.tick(accepted.client_ip, &note.endpoint.legs);
+            }
+        }
 
         let close = http::wants_close(&head);
         let sent = client
@@ -188,7 +236,7 @@ impl Interceptor {
             .await
             .is_ok();
 
-        let mut record = request_record(accepted, &head);
+        let mut record = noted(request_record(accepted, &head), note);
         record.decision = Some("allow");
         record.status = Some(response.status);
         record.credential = credential;
@@ -250,27 +298,82 @@ enum Verdict {
     Error,
 }
 
-/// Answers with a refusal and audits it. `credential` names one already swapped into a
-/// request that went upstream before the failure.
-async fn refuse<S, D>(
-    client: &mut Reader<S>,
+/// What the session rule saw for one request, for its audit line.
+#[derive(Debug, Clone, Copy)]
+struct RuleNote<'a> {
+    endpoint: &'a Endpoint,
+    /// The session's legs before this request.
+    legs: Legs,
+    ask: Option<AskOutcome>,
+}
+
+/// Applies the session rule: the request may go on, or here is the refusal to send.
+async fn judge<'g, D>(
+    gate: &'g SessionGate,
     accepted: &Accepted<'_, D>,
-    head: Option<&RequestHead>,
-    credential: Option<&str>,
+    head: &RequestHead,
+    body: &[u8],
+) -> Result<RuleNote<'g>, (RuleNote<'g>, Refusal)> {
+    let endpoint = gate
+        .rule()
+        .endpoint(accepted.target.host(), &head.method, &head.target);
+    let legs = gate.legs(accepted.client_ip);
+    let mut note = RuleNote {
+        endpoint,
+        legs,
+        ask: None,
+    };
+    match gate.rule().decide(legs, endpoint, body) {
+        RuleVerdict::Allow => Ok(note),
+        RuleVerdict::Refuse => Err((note, Refusal::new("403 Forbidden", "session_rule"))),
+        RuleVerdict::Ask => {
+            let ask = Ask {
+                session: accepted.session,
+                host: accepted.target.host(),
+                method: &head.method,
+                target: &head.target,
+                endpoint: &endpoint.name,
+                legs: legs.as_str(),
+                body: String::from_utf8_lossy(body).into_owned(),
+            };
+            let outcome = gate.ask(&ask).await;
+            note.ask = Some(outcome);
+            match outcome {
+                AskOutcome::Approved => Ok(note),
+                AskOutcome::Refused => Err((note, Refusal::new("403 Forbidden", "not_approved"))),
+                AskOutcome::Unavailable => {
+                    Err((note, Refusal::new("403 Forbidden", "approver_unavailable")))
+                }
+            }
+        }
+    }
+}
+
+/// Adds what the session rule saw to an audit line.
+fn noted<'a>(mut record: Record<'a>, note: Option<RuleNote<'a>>) -> Record<'a> {
+    if let Some(note) = note {
+        let endpoint: &'a Endpoint = note.endpoint;
+        record.endpoint = Some(endpoint.name.as_str());
+        record.legs = Some(note.legs.as_str());
+        record.ask = note.ask.map(AskOutcome::as_str);
+    }
+    record
+}
+
+/// Answers with a refusal and audits it.
+async fn refuse<S>(
+    client: &mut Reader<S>,
+    audit: &AuditLog,
+    mut record: Record<'_>,
     refusal: Refusal,
     verdict: Verdict,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut record = match head {
-        Some(head) => request_record(accepted, head),
-        None => base_record(accepted),
-    };
     record.decision = (verdict == Verdict::Deny).then_some("deny");
-    record.credential = credential;
     record.reason = Some(refusal.reason);
     record.status = Some(refusal.code());
-    accepted.audit.append(&record);
+    audit.append(&record);
     let _ = client.get_mut().write_all(&refusal.encode()).await;
 }
 

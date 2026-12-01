@@ -49,6 +49,8 @@ pub enum Event {
     Rejected,
     /// One request inside an intercepted connection, forwarded or refused.
     Request,
+    /// Every session's legs were forgotten (SIGHUP, between episodes).
+    SessionsReset,
 }
 
 /// One audit line. Fields that do not apply to an event are left out of the JSON.
@@ -80,6 +82,15 @@ pub struct Record<'a> {
     /// How many secrets were replaced in the response.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scrubbed: Option<usize>,
+    /// The labelled endpoint the session rule matched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<&'a str>,
+    /// The session's legs before this request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legs: Option<&'a str>,
+    /// What the approver answered, when it was asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bytes_up: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,6 +116,9 @@ impl<'a> Record<'a> {
             status: None,
             credential: None,
             scrubbed: None,
+            endpoint: None,
+            legs: None,
+            ask: None,
             bytes_up: None,
             bytes_down: None,
             duration_ms: None,

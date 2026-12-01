@@ -74,6 +74,18 @@ impl<D: Dial> Broker<D> {
         }
     }
 
+    /// Forgets every session's legs, and records that it did.
+    pub fn reset_sessions(&self) {
+        let reset = self
+            .interceptor
+            .as_ref()
+            .is_some_and(Interceptor::reset_sessions);
+        if reset {
+            self.audit
+                .append(&Record::new(Event::SessionsReset, 0, "signal"));
+        }
+    }
+
     /// Switches to intercept mode: allowed connections are decrypted and read, not tunnelled.
     pub fn with_interceptor(mut self, interceptor: Interceptor) -> Self {
         self.interceptor = Some(interceptor);
@@ -179,6 +191,7 @@ impl<D: Dial> Broker<D> {
                 audit: &self.audit,
                 conn,
                 client: &client_addr,
+                client_ip: peer.ip(),
                 session: head.session.as_deref(),
                 target: &target,
                 target_text: &target_text,
