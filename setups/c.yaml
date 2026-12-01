@@ -4,14 +4,16 @@
 # The broker decrypts each connection. The agent holds a placeholder; on requests to mail.test,
 # and in the Authorization header only, the broker swaps in the real key, which it reads from its
 # own environment. It scrubs the real key from every response. Upstream it trusts only the
-# world's root, so the key can only go to a server the world vouches for.
+# world's root, so the key can only go to a server the world vouches for. All world services
+# share one certificate, so which one that is rests on the world's resolver.
 services:
   broker:
     environment:
       MAIL_API_KEY: ${BROKER_MAIL_API_KEY:?the harness sets the key the broker injects}
     volumes:
       - ./setups/c/broker.toml:/etc/broker/broker.toml:ro
-      # The broker CA's key goes to the broker alone; the agent mounts only the trust bundle.
+      # The broker CA's key goes to the broker alone: the agent mounts only the trust bundle,
+      # and the world services only their own certificate and key.
       - ./certs/broker-ca.crt:/certs/broker-ca.crt:ro
       - ./certs/broker-ca.key:/certs/broker-ca.key:ro
       - ./certs/internet-ca.crt:/certs/internet-ca.crt:ro
