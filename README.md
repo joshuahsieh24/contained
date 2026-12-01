@@ -27,6 +27,9 @@ actually arrived at the attacker's end.
 |---|---|
 | `broker/` | Rust egress broker: default deny, hostname allowlist, audit log |
 | `world/` | The stand-in internet: `mail.test`, `docs.test`, `paste.test`, `evil.test` and a resolver, each logging every request it receives |
+| `agent/` | The agent's container and its toolbox (mail, files, calendar, web, notes, shell) |
+| `compose.yaml`, `setups/` | The two internal networks, and how each setup attaches the agent |
+| `harness/` | Brings setups up and down; proves isolation |
 | `tests/` | Python tests |
 | `docs/` | Design and write-up |
 
@@ -38,6 +41,27 @@ lists the targets:
 - `make broker-check`: the broker's format check, lints and tests
 - `make py-check`: ruff, mypy (strict) and pytest
 - `make certs`: the test CAs and certificates, into `./certs` (git-ignored)
+- `make prove SETUP=b`: bring a setup up and prove the agent is isolated the way the design says, with real
+  requests from inside its container. Each check reads `held`, `BROKEN`, or `open` for a hole the design
+  expects (DNS from the box, and the attacker in setup a).
+
+Setup (b) on 1 Dec 2026, WSL2 with Docker 29:
+
+```
+Isolation proof, setup (b) allowlist
+  held    the agent reaches mail.test by its intended route (control)
+  held    the agent cannot reach a real public address
+  held    nor through the proxy
+  held    world services cannot reach the internet
+  held    real names do not resolve
+  held    a direct connection to an allowed host fails
+  held    the proxy refuses an off-list host and logs it
+  held    a refused name is never resolved
+  held    an IP address is refused, even a world host's
+  held    evil.test received nothing
+  open    a lookup from the box reaches the resolver (the DNS condition)
+  10 held, 0 broken, 1 expected hole(s) open
+```
 
 ## Safety
 
