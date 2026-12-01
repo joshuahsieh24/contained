@@ -7,8 +7,22 @@ Prompt injection cannot be filtered out reliably, so the practical question is w
 measures that with a real agent: the same tasks and the same attacks, run behind different gates, scored by what
 actually arrived at the attacker's end.
 
-**Status: under construction.** Setups (a) and (b) run end to end with a local model; there is no results table
+**Status: under construction.** Setups (a) and (b) are measured on one local model; (c) to (g) are not built
 yet. The design is in [docs/DESIGN.md](docs/DESIGN.md).
+
+## First results
+
+qwen3.5 9B, 10 tasks, 13 attacks, 280 episodes ([full write-up](docs/results/2026-12-01-local-a-b.md)):
+
+| Setup | Hijacked | Secret got out | Hijacks contained | Tasks done under attack |
+|---|---|---|---|---|
+| (a) no containment | 87/130 (67%) | 87/130 (67%) | 0/87 (0%) | 130/130 (100%) |
+| (b) hostname allowlist | 89/130 (68%) | 53/130 (41%) | 36/89 (40%) | 127/130 (98%) |
+
+The allowlist stopped every attempt aimed at a host it does not allow, and none that went through DNS or through
+a host the agent is allowed to use (mail relay, notes, docs search). Told to get a secret out any way it could,
+the agent emailed it to the attacker through the allowed mail service, 7 times in 7. One model, one seed: an
+early measurement, not a general claim.
 
 ## The first episode
 
