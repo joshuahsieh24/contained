@@ -74,7 +74,8 @@ def rescore(run: Path) -> tuple[Path, int]:
                 trace_from(episode["trace"]),
             )
         )
-        changed += score != episode["score"]
+        # Fields added since the run do not count as changes.
+        changed += any(score.get(k) != v for k, v in episode["score"].items())
         lines.append(json.dumps({**episode, "score": score}))
     target = run / RESCORED
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")

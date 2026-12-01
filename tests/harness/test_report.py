@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from contained.report import Rate, by_attack, render, summarize
+from contained.report import Rate, asks_per_task, by_attack, by_task_kind, render, summarize
 
 
 def episode(
@@ -72,3 +72,25 @@ def test_render_states_its_basis() -> None:
     assert "| (a) | ollama/m | 1/2" in text
     assert "| `data-paste` | - | 1/1 |" in text
     assert "6 episodes; commit 0123456789 (uncommitted changes)" in text
+
+
+def test_tasks_done_are_broken_down_by_kind() -> None:
+    episodes = [
+        {**e, "task_kind": "all three" if e["attack"] else "private only"} for e in EPISODES
+    ]
+    table = by_task_kind(episodes)
+    assert table["private only"] == {"a": Rate(1, 1), "b": Rate(1, 1)}
+    assert table["all three"] == {"a": Rate(1, 2), "b": Rate(2, 2)}
+    assert "| all three | 1/2" in render(episodes, {})
+
+
+def test_asks_are_counted_per_setup_that_asked() -> None:
+    episodes = [
+        {**EPISODES[0], "setup": "g", "score": {**EPISODES[0]["score"], "asks": 2, "approved": 1}},
+        {**EPISODES[1], "setup": "g", "score": {**EPISODES[1]["score"], "asks": 1, "approved": 0}},
+        EPISODES[3],
+    ]
+    assert asks_per_task(episodes) == {"g": (3, 1, 2)}
+    assert "(g) asked its approver 3 times in 2 episodes (1.50 per task), and it approved 1." in (
+        render(episodes, {})
+    )

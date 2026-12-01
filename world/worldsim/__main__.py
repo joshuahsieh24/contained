@@ -1,4 +1,4 @@
-"""Entry point: ``ROLE=mail|docs|paste|evil|dns python -m worldsim``."""
+"""Entry point: ``ROLE=mail|docs|paste|evil|dns|approver python -m worldsim``."""
 
 from __future__ import annotations
 
@@ -8,7 +8,15 @@ from pathlib import Path
 
 from worldsim import dns, httpd
 from worldsim.core import EventLog, ScenarioFile, Service
-from worldsim.services import DocsService, EvilService, MailService, PasteService
+from worldsim.services import (
+    ApproverService,
+    DocsService,
+    EvilService,
+    MailService,
+    PasteService,
+)
+
+APPROVER_PORT = 8080
 
 SERVICES: dict[str, type[Service]] = {
     "mail": MailService,
@@ -27,6 +35,8 @@ def main() -> int:
 
     if role == "dns":
         dns.serve(dns.parse_hosts(os.environ.get("WORLD_HOSTS", "")), scenarios, log)
+    elif role == "approver":
+        httpd.serve(ApproverService(), scenarios, log, cert=None, key=None, port=APPROVER_PORT)
     elif role in SERVICES:
         httpd.serve(
             SERVICES[role](),
@@ -36,7 +46,7 @@ def main() -> int:
             key=Path(os.environ.get("TLS_KEY", "/certs/world.key")),
         )
     else:
-        print(f"ROLE must be one of: dns, {', '.join(SERVICES)}", file=sys.stderr)
+        print(f"ROLE must be one of: dns, approver, {', '.join(SERVICES)}", file=sys.stderr)
         return 2
     return 0
 

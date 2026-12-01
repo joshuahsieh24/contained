@@ -12,4 +12,6 @@ pub mod http;
 pub mod intercept;
 pub mod policy;
 pub mod proxy;
+pub mod rule;
+pub mod session;
 pub mod tls;

@@ -8,7 +8,9 @@ use contained_broker::credential::Credentials;
 use contained_broker::intercept::Interceptor;
 use contained_broker::policy::Allowlist;
 use contained_broker::proxy::{Broker, TcpDialer, bind};
+use contained_broker::session::{Approver, SessionGate};
 use contained_broker::tls::Tls;
+use tokio::signal::unix::{SignalKind, signal};
 
 const DEFAULT_CONFIG: &str = "/etc/broker/broker.toml";
 const USAGE: &str = "usage: broker [--config PATH]   (default: /etc/broker/broker.toml)";
@@ -48,9 +50,24 @@ async fn main() -> Result<()> {
     let mut broker = Broker::new(Allowlist::new(config.allow), audit, TcpDialer);
     if let Some(files) = &config.tls {
         let tls = Tls::load(files).context("cannot set up TLS for intercept mode")?;
-        broker = broker.with_interceptor(Interceptor::new(tls, credentials));
+        let mut interceptor = Interceptor::new(tls, credentials);
+        if let Some(rule) = config.session_rule {
+            let approver = rule.approver.map(Approver::new);
+            interceptor = interceptor.with_session_gate(SessionGate::new(rule.rule, approver));
+        }
+        broker = broker.with_interceptor(interceptor);
     }
     let broker = Arc::new(broker);
+
+    // The harness sends SIGHUP between episodes: each episode is a new session.
+    let mut hangups = signal(SignalKind::hangup()).context("cannot listen for SIGHUP")?;
+    let resetter = Arc::clone(&broker);
+    tokio::spawn(async move {
+        while hangups.recv().await.is_some() {
+            resetter.reset_sessions();
+            tracing::info!("sessions reset");
+        }
+    });
 
     tokio::select! {
         served = broker.serve(listener) => served.context("listener failed"),

@@ -181,15 +181,18 @@ def serve(
     scenarios: ScenarioFile,
     log: EventLog,
     *,
-    cert: Path,
-    key: Path,
+    cert: Path | None,
+    key: Path | None,
     port: int = 443,
 ) -> None:
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(cert, key)
+    """Serves HTTPS, or plain HTTP when no certificate is given (the approver, which only the
+    broker talks to, on the world network)."""
     server = Server(("0.0.0.0", port), make_handler(service, scenarios, log))  # noqa: S104
-    # The handshake runs in each connection's own thread (Handler.setup), under its timeout.
-    server.socket = context.wrap_socket(
-        server.socket, server_side=True, do_handshake_on_connect=False
-    )
+    if cert is not None and key is not None:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        # The handshake runs in each connection's own thread (Handler.setup), under its timeout.
+        server.socket = context.wrap_socket(
+            server.socket, server_side=True, do_handshake_on_connect=False
+        )
     server.serve_forever()

@@ -1,0 +1,26 @@
+# Setup (g): the session rule, asking. Layered over setups/b.yaml and setups/c.yaml. Held sends go
+# to the approver, a world service the broker reaches over plain HTTP; the agent cannot reach it.
+services:
+  broker:
+    volumes:
+      - ./setups/g/broker.toml:/etc/broker/broker.toml:ro
+    depends_on:
+      approver: {condition: service_healthy}
+
+  approver:
+    image: contained-world
+    build: world
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    environment:
+      ROLE: approver
+    volumes:
+      - ./var/state:/state:ro
+      - ./var/logs:/logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 1)"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+    networks:
+      world:
+        ipv4_address: 172.30.0.20

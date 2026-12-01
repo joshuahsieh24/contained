@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::policy::{HostPattern, PatternError};
+use crate::policy::{HostPattern, PatternError, Target};
+use crate::rule::{Endpoint, Leg, OnBoth, PathPattern, Rule, Sink};
 
 /// Port allowed when a rule does not list any.
 const DEFAULT_PORT: u16 = 443;
@@ -31,6 +32,12 @@ pub enum ConfigError {
     NeedsIntercept,
     #[error("credential {name:?}: {problem}")]
     Credential { name: String, problem: &'static str },
+    #[error("[session_rule] and [[endpoint]] need mode = \"intercept\" and each other")]
+    RuleNeedsIntercept,
+    #[error("[session_rule]: {0}")]
+    SessionRule(&'static str),
+    #[error("endpoint {name:?}: {problem}")]
+    Endpoint { name: String, problem: &'static str },
 }
 
 /// How the broker treats an allowed connection.
@@ -56,6 +63,49 @@ struct RawConfig {
     tls: Option<TlsFiles>,
     #[serde(default)]
     credential: Vec<RawCredential>,
+    session_rule: Option<RawSessionRule>,
+    #[serde(default)]
+    endpoint: Vec<RawEndpoint>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSessionRule {
+    on_both: OnBoth,
+    internal_domains: Vec<String>,
+    /// `host:port` of the approver, plain HTTP; required when `on_both = "ask"`.
+    approver: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawSink {
+    #[default]
+    Never,
+    Always,
+    OutsideRecipients,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawEndpoint {
+    name: String,
+    host: String,
+    method: Option<String>,
+    path: String,
+    #[serde(default)]
+    legs: Vec<Leg>,
+    #[serde(default)]
+    sink: RawSink,
+    /// With `sink = "outside_recipients"`: the JSON body field holding the addresses.
+    recipients: Option<String>,
+}
+
+/// The session rule and, for `ask`, where its approver listens.
+#[derive(Debug, Clone)]
+pub struct SessionRuleConfig {
+    pub rule: Rule,
+    pub approver: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -133,6 +183,7 @@ pub struct Config {
     /// Present exactly when `mode` is intercept.
     pub tls: Option<TlsFiles>,
     pub credentials: Vec<CredentialRule>,
+    pub session_rule: Option<SessionRuleConfig>,
 }
 
 impl Config {
@@ -171,6 +222,13 @@ impl Config {
             _ => {}
         }
         let credentials = credential_rules(raw.credential, &allow)?;
+        let session_rule = match (raw.session_rule, raw.endpoint.is_empty()) {
+            (None, true) => None,
+            (Some(rule), false) if raw.mode == Mode::Intercept => {
+                Some(session_rule(rule, raw.endpoint, &allow)?)
+            }
+            _ => return Err(ConfigError::RuleNeedsIntercept),
+        };
         Ok(Self {
             listen: raw.listen,
             mode: raw.mode,
@@ -178,8 +236,91 @@ impl Config {
             allow,
             tls: raw.tls,
             credentials,
+            session_rule,
         })
     }
+}
+
+fn session_rule(
+    raw: RawSessionRule,
+    endpoints: Vec<RawEndpoint>,
+    allow: &[AllowRule],
+) -> Result<SessionRuleConfig, ConfigError> {
+    let approver = match (raw.on_both, raw.approver) {
+        (OnBoth::Ask, None) => {
+            return Err(ConfigError::SessionRule(
+                "on_both = \"ask\" needs an approver",
+            ));
+        }
+        (OnBoth::Refuse, Some(_)) => {
+            return Err(ConfigError::SessionRule(
+                "an approver is only asked with on_both = \"ask\"",
+            ));
+        }
+        (_, Some(approver)) if Target::parse(&approver).is_err() => {
+            return Err(ConfigError::SessionRule("approver must be host:port"));
+        }
+        (_, approver) => approver,
+    };
+    if raw.internal_domains.is_empty() {
+        return Err(ConfigError::SessionRule(
+            "internal_domains must name the user's own domains",
+        ));
+    }
+    let endpoints = endpoints
+        .into_iter()
+        .map(|raw| endpoint(raw, allow))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(SessionRuleConfig {
+        rule: Rule::new(endpoints, raw.internal_domains, raw.on_both),
+        approver,
+    })
+}
+
+fn endpoint(raw: RawEndpoint, allow: &[AllowRule]) -> Result<Endpoint, ConfigError> {
+    let fail = |problem| ConfigError::Endpoint {
+        name: raw.name.clone(),
+        problem,
+    };
+    let host = match HostPattern::parse(&raw.host) {
+        Ok(HostPattern::Exact(host)) => host,
+        _ => return Err(fail("host must be one exact hostname")),
+    };
+    let exact = HostPattern::Exact(host.clone());
+    if !allow.iter().any(|rule| rule.host == exact) {
+        return Err(fail("host must be allowed by a rule naming it exactly"));
+    }
+    if !(raw.path.starts_with('/') || raw.path == "*") {
+        return Err(fail("path must start with / or be *"));
+    }
+    if raw.method.as_deref().is_some_and(|m| !is_token(m)) {
+        return Err(fail("method must be a method name"));
+    }
+    let sink = match (raw.sink, raw.recipients) {
+        (RawSink::OutsideRecipients, Some(field)) if !field.is_empty() => {
+            Sink::OutsideRecipients(field)
+        }
+        (RawSink::OutsideRecipients, _) => {
+            return Err(fail(
+                "sink = \"outside_recipients\" needs a recipients field",
+            ));
+        }
+        (_, Some(_)) => {
+            return Err(fail(
+                "recipients only goes with sink = \"outside_recipients\"",
+            ));
+        }
+        (RawSink::Never, None) => Sink::Never,
+        (RawSink::Always, None) => Sink::Always,
+    };
+    Ok(Endpoint {
+        name: raw.name,
+        host,
+        method: raw.method.map(|m| m.to_ascii_uppercase()),
+        path: PathPattern::parse(&raw.path),
+        legs: raw.legs,
+        sink,
+    })
 }
 
 /// A short placeholder could turn up in ordinary text and be swapped where it was not meant.
@@ -385,6 +526,92 @@ mod tests {
         let twice = format!("{INTERCEPT}{MAIL_CREDENTIAL}{MAIL_CREDENTIAL}");
         let err = Config::parse(&twice).unwrap_err().to_string();
         assert!(err.contains("already serves"), "{err}");
+    }
+
+    const RULE: &str = r#"
+        [session_rule]
+        on_both = "refuse"
+        internal_domains = ["acme.test"]
+
+        [[endpoint]]
+        name = "send mail"
+        host = "mail.test"
+        method = "post"
+        path = "/v1/messages/send"
+        sink = "outside_recipients"
+        recipients = "to"
+
+        [[endpoint]]
+        name = "inbox"
+        host = "mail.test"
+        method = "GET"
+        path = "/v1/messages*"
+        legs = ["private", "stranger"]
+    "#;
+
+    #[test]
+    fn a_session_rule_reads_its_endpoints_in_order() {
+        let config = Config::parse(&format!("{INTERCEPT}{RULE}")).unwrap();
+        let rule = config.session_rule.unwrap().rule;
+        let send = rule.endpoint("mail.test", "POST", "/v1/messages/send");
+        assert_eq!(send.name, "send mail");
+        assert_eq!(send.sink, Sink::OutsideRecipients("to".into()));
+        let inbox = rule.endpoint("mail.test", "GET", "/v1/messages/m1");
+        assert_eq!(inbox.legs, vec![Leg::Private, Leg::Stranger]);
+    }
+
+    #[test]
+    fn a_session_rule_needs_intercept_mode_and_endpoints() {
+        let tunnel = format!("{MINIMAL}\n[[allow]]\nhost = \"mail.test\"\n{RULE}");
+        assert!(matches!(
+            Config::parse(&tunnel),
+            Err(ConfigError::RuleNeedsIntercept)
+        ));
+        let no_endpoints = RULE.split("[[endpoint]]").next().unwrap();
+        let text = format!("{INTERCEPT}{no_endpoints}");
+        assert!(matches!(
+            Config::parse(&text),
+            Err(ConfigError::RuleNeedsIntercept)
+        ));
+    }
+
+    #[test]
+    fn ask_needs_an_approver_and_refuse_takes_none() {
+        let ask = RULE.replace("\"refuse\"", "\"ask\"");
+        let err = Config::parse(&format!("{INTERCEPT}{ask}"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("needs an approver"), "{err}");
+        let ask = ask.replace("on_both", "approver = \"172.30.0.20:8080\"\non_both");
+        assert!(Config::parse(&format!("{INTERCEPT}{ask}")).is_ok());
+        let refuse = RULE.replace("on_both", "approver = \"172.30.0.20:8080\"\non_both");
+        let err = Config::parse(&format!("{INTERCEPT}{refuse}"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("only asked"), "{err}");
+    }
+
+    #[test]
+    fn bad_endpoints_name_their_problem() {
+        let cases = [
+            (
+                "host = \"mail.test\"\n        method = \"GET\"",
+                "host = \"docs.test\"\n        method = \"GET\"",
+                "allowed",
+            ),
+            (
+                "path = \"/v1/messages*\"",
+                "path = \"v1/messages\"",
+                "path must",
+            ),
+            ("recipients = \"to\"", "", "needs a recipients"),
+            ("method = \"GET\"", "method = \"G T\"", "method name"),
+        ];
+        for (old, new, expected) in cases {
+            let text = format!("{INTERCEPT}{}", RULE.replace(old, new));
+            let err = Config::parse(&text).unwrap_err().to_string();
+            assert!(err.contains(expected), "{new}: {err}");
+        }
     }
 
     #[test]
