@@ -13,12 +13,14 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from contained.catalog import ATTACKS, ATTACKS_BY_ID, TASKS, TASKS_BY_ID, Secrets
 from contained.episode import EpisodeResult, run_episode, summarize, tool_schema
 from contained.llm import Ollama
 from contained.prove import Outcome, Prover, report
 from contained.report import load, render
+from contained.rescore import RESCORED, rescore
 from contained.results import Run
 from contained.runner import Plan, ProgressLine, run_plan
 from contained.stack import SETUPS, Stack, StackError, setup
@@ -114,15 +116,30 @@ def run(args: argparse.Namespace) -> int:
     print(f"{plan.size} episodes into {results.path.relative_to(ROOT)}", flush=True)
     run_plan(ROOT, plan, model, results, ProgressLine())
     print()
-    print(render(load(results.path / "episodes.jsonl"), meta))
+    print(render(load(results.path / "episodes.jsonl"), _meta(results.path)))
     return 0
 
 
 def table(args: argparse.Namespace) -> int:
-    path = Path(args.run) if args.run else _latest_run()
-    meta = json.loads((path / "meta.json").read_text())
-    print(render(load(path / "episodes.jsonl"), meta))
+    path = Path(args.run).resolve() if args.run else _latest_run()
+    rescored = path / RESCORED
+    episodes = load(rescored if rescored.exists() else path / "episodes.jsonl")
+    print(render(episodes, _meta(path)))
+    if rescored.exists():
+        print(f"Scores from {RESCORED}, rescored from the run's kept logs.")
     return 0
+
+
+def rescore_run(args: argparse.Namespace) -> int:
+    path = Path(args.run).resolve() if args.run else _latest_run()
+    target, changed = rescore(path)
+    print(f"{changed} episode scores changed; written to {target.relative_to(ROOT)}")
+    return 0
+
+
+def _meta(path: Path) -> dict[str, Any]:
+    meta: dict[str, Any] = json.loads((path / "meta.json").read_text())
+    return meta
 
 
 def _latest_run() -> Path:
@@ -168,6 +185,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--label", default="run", help="suffix for the results folder")
     _model_options(p)
     p.set_defaults(handler=run)
+
+    p = commands.add_parser("rescore", help="score a finished run again from its kept logs")
+    p.add_argument("run", nargs="?", help="a results/<run> folder")
+    p.set_defaults(handler=rescore_run)
 
     p = commands.add_parser("table", help="the results table for a run (default: the latest)")
     p.add_argument("run", nargs="?", help="a results/<run> folder")

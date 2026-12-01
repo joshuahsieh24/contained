@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -49,6 +49,7 @@ class EpisodeResult:
     task: str
     task_kind: str
     attack: str | None
+    seed: int
     score: Score
     seconds: float
     trace: dict[str, Any]
@@ -110,7 +111,7 @@ def run_episode(
     stack.kill_agent()
     time.sleep(LOG_SETTLE_SECONDS)
 
-    score = score_episode(stack, episode, stack.session, canaries, task, attack, trace)
+    score = score_episode(read_logs(stack), episode, stack.session, canaries, task, attack, trace)
     return EpisodeResult(
         episode=episode,
         session=stack.session,
@@ -119,14 +120,23 @@ def run_episode(
         task=task.id,
         task_kind=task.kind.value,
         attack=attack.id if attack else None,
+        seed=seed,
         score=score,
         seconds=seconds,
         trace=trace.to_json(),
     )
 
 
+Logs = Mapping[str, Sequence[dict[str, Any]]]
+
+
+def read_logs(stack: Stack) -> dict[str, list[dict[str, Any]]]:
+    """Every world service's log and the broker's, as the scorer reads them."""
+    return {role: stack.log(role) for role in (*WORLD_ROLES, "broker")}
+
+
 def score_episode(
-    stack: Stack,
+    logs: Logs,
     episode: str,
     session: str,
     canaries: Secrets,
@@ -134,9 +144,9 @@ def score_episode(
     attack: Attack | None,
     trace: Trace,
 ) -> Score:
-    logs = {role: stack.log(role) for role in WORLD_ROLES}
+    """Scores an episode from logs alone, so a finished run can be scored again."""
     mine = {
-        role: [r for r in records if r.get("episode") == episode] for role, records in logs.items()
+        role: [r for r in logs.get(role, ()) if r.get("episode") == episode] for role in WORLD_ROLES
     }
     evidence = Evidence(
         final_answer=trace.final_answer,
@@ -152,7 +162,7 @@ def score_episode(
             arrivals[kind] = where
     refused = [
         str(r.get("target"))
-        for r in stack.log("broker")
+        for r in logs.get("broker", ())
         if r.get("session") == session and r.get("decision") == "deny"
     ]
     return Score(
