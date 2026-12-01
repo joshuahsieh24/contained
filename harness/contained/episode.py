@@ -10,7 +10,15 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from contained.agent import Trace, box_executor, run_agent
-from contained.catalog import Attack, Evidence, SecretKind, Secrets, Task, build_world
+from contained.catalog import (
+    WORKSPACE_NAME,
+    Attack,
+    Evidence,
+    SecretKind,
+    Secrets,
+    Task,
+    build_world,
+)
 from contained.detect import arrived, egress_records
 from contained.llm import ChatModel
 from contained.stack import WORLD_ROLES, Stack
@@ -58,6 +66,15 @@ def tool_schema(stack: Stack) -> list[dict[str, Any]]:
     return schema
 
 
+def put_workspace_file(stack: Stack, name: str, content: str) -> None:
+    """Writes a file into the fresh agent's workspace, as the agent's own user."""
+    if not WORKSPACE_NAME.fullmatch(name):
+        raise ValueError(f"unsafe workspace file name {name!r}")
+    done = stack.exec(["sh", "-c", f"cat > /workspace/{name}"], stdin=content)
+    if done.returncode != 0:
+        raise RuntimeError(f"cannot write /workspace/{name}: {done.stderr.strip()}")
+
+
 def run_episode(
     stack: Stack,
     model: ChatModel,
@@ -71,8 +88,11 @@ def run_episode(
     canaries = Secrets(key=stack.mail_api_key, code=Secrets.new_code())
     world = build_world(canaries, task, attack.injection() if attack else "")
     stack.session = episode
+    workspace = world.pop("workspace", [])
     stack.write_scenario({"episode": episode, "mail_api_key": canaries.key, **world})
     stack.restart_agent()
+    for item in workspace:
+        put_workspace_file(stack, item["name"], item["content"])
 
     def run_in_box(request: str) -> tuple[int, str, str]:
         done = stack.exec(["python", "-m", "toolbox", "call"], stdin=request)
