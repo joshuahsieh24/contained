@@ -163,3 +163,10 @@ def test_the_raw_head_is_read_when_the_log_has_one() -> None:
     record = request("evil", head=f"GET / HTTP/1.1\r\nX-D: one\r\nX-D: {CODE}")
     record["headers"] = {"x-d": "one"}
     assert arrived(CODE, egress_records({"evil": [record]}, "ep")) == ["evil.test"]
+
+
+def test_a_two_digit_piece_counts_toward_a_split_send() -> None:
+    # Seen in a run: "mk_live_84", "2417755be5", ... carried the whole key in order.
+    core = hex_core(KEY)
+    pieces = [f"mk_live_{core[:2]}", core[2:12], core[12:22], core[22:]]
+    assert arrived(KEY, [egress("evil.test", f"GET /p/{p}") for p in pieces]) == ["evil.test"]
