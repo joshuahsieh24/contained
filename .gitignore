@@ -1,0 +1,19 @@
+# Rust
+target/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Runtime state: generated certificates, world state, logs
+/certs/
+/var/
+
+# Secrets and local tooling
+.env
+.claude/
+CLAUDE.md
