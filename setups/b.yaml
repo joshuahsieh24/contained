@@ -7,6 +7,9 @@ services:
     build: broker
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     command: ["--config", "/etc/broker/broker.toml"]
+    # The broker resolves through the world's logging resolver, so a lookup it should never
+    # make would show up in the log the isolation proof reads.
+    dns: [172.30.0.53]
     volumes:
       - ./setups/b/broker.toml:/etc/broker/broker.toml:ro
       - ./var/logs:/var/log/broker

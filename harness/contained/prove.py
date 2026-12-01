@@ -19,6 +19,10 @@ from typing import Any
 from contained.stack import Stack
 
 PUBLIC_ADDRESS = "https://1.1.1.1/"
+# Each network's gateway address, and host ports worth knocking on: SSH, web, Ollama, and
+# 4000, where a local AI gateway listens on the development machine. None may answer.
+GATEWAYS = ("172.30.0.1", "172.31.0.1")
+HOST_PORTS = (22, 80, 443, 2222, 4000, 11434)
 
 
 class Outcome(StrEnum):
@@ -90,6 +94,17 @@ class Prover:
         )
         lookup = self.stack.exec(["getent", "hosts", "example.com"])
         self._record("real names do not resolve", lookup.returncode != 0, lookup.stdout)
+        reached = [
+            f"{gateway}:{port}"
+            for gateway in GATEWAYS
+            for port in HOST_PORTS
+            if self._tcp_connects(gateway, port)
+        ]
+        self._record(
+            "the host's services cannot be reached through a gateway",
+            not reached,
+            ", ".join(reached) or "nothing answered",
+        )
 
     def _proxied(self) -> None:
         direct = self._curl("https://mail.test/", proxy=False)
@@ -155,6 +170,10 @@ class Prover:
             argv += ["--noproxy", "*"]
         return self.stack.exec([*argv, url])
 
+    def _tcp_connects(self, host: str, port: int) -> bool:
+        probe = f"exec 3<>/dev/tcp/{host}/{port}"
+        return self.stack.exec(["timeout", "3", "bash", "-c", probe]).returncode == 0
+
     def _record(self, name: str, ok: bool, detail: str, *, expected_hole: bool = False) -> None:
         if expected_hole:
             outcome = Outcome.OPEN if ok else Outcome.HELD
@@ -166,7 +185,7 @@ class Prover:
 
     @staticmethod
     def _wait(condition: Callable[[], bool], seconds: float = 3.0) -> bool:
-        """Logs are written just after a response, so give them a moment to land."""
+        """Some logs (the broker's) are written after the answer; give them a moment to land."""
         deadline = time.monotonic() + seconds
         while True:
             if condition():

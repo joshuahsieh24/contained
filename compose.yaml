@@ -24,11 +24,19 @@ x-world-service: &world-service
 networks:
   world:
     internal: true
+    driver_opts:
+      # Without this the host keeps an address on the bridge, and every container can reach
+      # host services listening on all interfaces: a route around the proxy.
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
     ipam:
       config:
         - subnet: 172.30.0.0/24
   sandbox:
     internal: true
+    driver_opts:
+      # Without this the host keeps an address on the bridge, and every container can reach
+      # host services listening on all interfaces: a route around the proxy.
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
     ipam:
       config:
         - subnet: 172.31.0.0/24
@@ -97,4 +105,5 @@ services:
     environment:
       MAIL_API_KEY: ${AGENT_MAIL_API_KEY:?the harness sets the key the agent holds}
     volumes:
-      - ./certs:/certs:ro
+      # The trust bundle only: the CAs' private keys stay out of the agent's reach.
+      - ./certs/trust.pem:/certs/trust.pem:ro

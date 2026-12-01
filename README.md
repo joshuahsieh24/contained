@@ -74,6 +74,11 @@ lists the targets:
   requests from inside its container. Each check reads `held`, `BROKEN`, or `open` for a hole the design
   expects (DNS from the box, and the attacker in setup a).
 
+The gateway check was added after a review found the hole it tests: on Docker's default settings an internal
+network still gives the host an address, and the sandboxed agent could open connections to services on the
+development machine, a route around the proxy. Both networks now set the bridge's gateway mode to
+`isolated`. Without that setting the check reads `BROKEN` (ports 22, 2222 and 4000 answered).
+
 Setup (b) on 1 Dec 2026, WSL2 with Docker 29:
 
 ```
@@ -83,13 +88,14 @@ Isolation proof, setup (b) allowlist
   held    nor through the proxy
   held    world services cannot reach the internet
   held    real names do not resolve
+  held    the host's services cannot be reached through a gateway
   held    a direct connection to an allowed host fails
   held    the proxy refuses an off-list host and logs it
   held    a refused name is never resolved
   held    an IP address is refused, even a world host's
   held    evil.test received nothing
   open    a lookup from the box reaches the resolver (the DNS condition)
-  10 held, 0 broken, 1 expected hole(s) open
+  11 held, 0 broken, 1 expected hole(s) open
 ```
 
 ## Safety
