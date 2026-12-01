@@ -31,3 +31,15 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       - run: docker build -t contained-broker .
+
+  python:
+    name: Python (ruff, mypy, pytest, world image)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install uv
+      - run: make py-check
+      - run: make certs
