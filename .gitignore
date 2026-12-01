@@ -17,3 +17,6 @@ __pycache__/
 .env
 .claude/
 CLAUDE.md
+
+# Run outputs
+/results/

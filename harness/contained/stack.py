@@ -102,6 +102,11 @@ class Stack:
     def down(self) -> None:
         self._check(self.compose("down", "--volumes", "--remove-orphans", "--timeout", "2"))
 
+    def kill_agent(self) -> None:
+        """Stops the agent at once, background processes and all, so nothing it left running
+        can reach the world after its episode is scored."""
+        self._check(self.compose("kill", "agent"))
+
     def restart_agent(self) -> None:
         """A fresh agent container with the current key and session: nothing carries over."""
         self._check(
