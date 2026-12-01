@@ -14,13 +14,13 @@ package = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["world"]
+pythonpath = ["world", "agent"]
 
 [tool.mypy]
 strict = true
 python_version = "3.12"
-mypy_path = ["world"]
-files = ["world", "tests"]
+mypy_path = ["world", "agent"]
+files = ["world", "agent", "tests"]
 
 [tool.ruff]
 line-length = 100
