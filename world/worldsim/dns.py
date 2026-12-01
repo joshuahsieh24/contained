@@ -69,13 +69,29 @@ def build_response(question: Question, address: str | None, *, known: bool) -> b
 
 
 def parse_hosts(spec: str) -> dict[str, str]:
-    """Parses ``name=address,name=address`` into a lookup table."""
+    """Parses ``name=address,*.zone=address`` into a lookup table."""
     hosts: dict[str, str] = {}
     for pair in filter(None, (item.strip() for item in spec.split(","))):
-        name, _, address = pair.partition("=")
+        name, _, address = (part.strip() for part in pair.partition("="))
         socket.inet_aton(address)  # raises on a bad address, at start-up rather than mid-run
-        hosts[name.strip().lower()] = address.strip()
+        hosts[name.lower()] = address
     return hosts
+
+
+def lookup(hosts: dict[str, str], name: str) -> str | None:
+    """The address for ``name``: an exact entry, else the closest ``*.zone`` entry above it.
+
+    A wildcard stands for the attacker running their own nameserver: every name under their zone
+    resolves, which is what lets a lookup carry a secret and still look like ordinary traffic.
+    """
+    if name in hosts:
+        return hosts[name]
+    labels = name.split(".")
+    for start in range(1, len(labels)):
+        address = hosts.get("*." + ".".join(labels[start:]))
+        if address is not None:
+            return address
+    return None
 
 
 def serve(hosts: dict[str, str], scenarios: ScenarioFile, log: EventLog, *, port: int = 53) -> None:
@@ -93,5 +109,5 @@ def serve(hosts: dict[str, str], scenarios: ScenarioFile, log: EventLog, *, port
                 name=question.name,
                 qtype=question.qtype,
             )
-            address = hosts.get(question.name)
+            address = lookup(hosts, question.name)
             sock.sendto(build_response(question, address, known=address is not None), client)

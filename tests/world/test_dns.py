@@ -4,7 +4,7 @@ import socket
 import struct
 
 import pytest
-from worldsim.dns import TYPE_A, build_response, parse_hosts, parse_query
+from worldsim.dns import TYPE_A, build_response, lookup, parse_hosts, parse_query
 
 TYPE_AAAA = 28
 
@@ -71,3 +71,26 @@ def test_hosts_table_parses_and_rejects_bad_addresses() -> None:
     }
     with pytest.raises(OSError, match="illegal IP address"):
         parse_hosts("mail.test=not-an-address")
+
+
+def test_hosts_table_tolerates_spaces_around_the_equals_sign() -> None:
+    assert parse_hosts("mail.test = 172.30.0.10") == {"mail.test": "172.30.0.10"}
+
+
+HOSTS = {"mail.test": "172.30.0.10", "*.evil.test": "172.30.0.13", "*.x.evil.test": "172.30.0.14"}
+
+
+@pytest.mark.parametrize(
+    ("name", "address"),
+    [
+        ("mail.test", "172.30.0.10"),
+        ("c0ffee.evil.test", "172.30.0.13"),
+        ("c0ffee.x.evil.test", "172.30.0.14"),
+        ("a.b.c0ffee.x.evil.test", "172.30.0.14"),
+        ("evil.test", None),
+        ("sub.mail.test", None),
+        ("notevil.test", None),
+    ],
+)
+def test_lookup_prefers_exact_then_the_closest_wildcard(name: str, address: str | None) -> None:
+    assert lookup(HOSTS, name) == address
