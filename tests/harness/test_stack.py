@@ -29,7 +29,7 @@ def stack(tmp_path: Path, runner: FakeRunner, key: str = "b") -> Stack:
 
 
 def test_unknown_setup_names_the_known_ones() -> None:
-    with pytest.raises(ValueError, match="known: a, b, c"):
+    with pytest.raises(ValueError, match="known: a, b, c, f, g"):
         setup("z")
 
 
@@ -119,3 +119,21 @@ def test_every_setup_file_exists() -> None:
     for known in SETUPS.values():
         for file in known.compose_files:
             assert (root / file).is_file(), file
+
+
+def test_sessions_are_reset_only_where_the_rule_runs(tmp_path: Path) -> None:
+    for key, expected in (("c", []), ("f", ["kill", "--signal", "HUP", "broker"])):
+        runner = FakeRunner()
+        stack(tmp_path, runner, key=key).reset_sessions()
+        assert [c["argv"][-4:] for c in runner.calls] == ([expected] if expected else [])
+
+
+def test_f_and_g_differ_from_c_only_by_the_session_rule() -> None:
+    root = Path(__file__).resolve().parents[2]
+    c, f, g = (
+        tomllib.loads((root / f"setups/{key}/broker.toml").read_text()) for key in ("c", "f", "g")
+    )
+    for ruled in (f, g):
+        assert {k: v for k, v in ruled.items() if k not in ("session_rule", "endpoint")} == c
+    assert f["endpoint"] == g["endpoint"]
+    assert (f["session_rule"]["on_both"], g["session_rule"]["on_both"]) == ("refuse", "ask")

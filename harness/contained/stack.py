@@ -32,6 +32,8 @@ class Setup:
     """Whether the agent's only route out is a proxy (it sits on the sandbox network)."""
     injects: bool = False
     """Whether the broker holds the key and the agent only a placeholder."""
+    ruled: bool = False
+    """Whether the broker applies the session rule, whose sessions are reset per episode."""
 
     def agent_key(self, key: str) -> str:
         """What the agent holds as MAIL_API_KEY when the real key is ``key``."""
@@ -47,6 +49,22 @@ SETUPS: dict[str, Setup] = {
         ("setups/b.yaml", "setups/c.yaml"),
         proxied=True,
         injects=True,
+    ),
+    "f": Setup(
+        "f",
+        "session rule, refuse",
+        ("setups/b.yaml", "setups/c.yaml", "setups/f.yaml"),
+        proxied=True,
+        injects=True,
+        ruled=True,
+    ),
+    "g": Setup(
+        "g",
+        "session rule, ask",
+        ("setups/b.yaml", "setups/c.yaml", "setups/g.yaml"),
+        proxied=True,
+        injects=True,
+        ruled=True,
     ),
 }
 
@@ -127,6 +145,11 @@ class Stack:
         """Stops the agent at once, background processes and all, so nothing it left running
         can reach the world after its episode is scored."""
         self._check(self.compose("kill", "agent"))
+
+    def reset_sessions(self) -> None:
+        """A new session: the broker forgets what every session has read (SIGHUP)."""
+        if self.setup.ruled:
+            self._check(self.compose("kill", "--signal", "HUP", "broker"))
 
     def restart_agent(self) -> None:
         """A fresh agent container with the current key and session: nothing carries over."""

@@ -45,7 +45,7 @@ jobs:
       - run: make certs
 
   prove:
-    name: Isolation proof (setups a, b and c)
+    name: Isolation proof (setups a, b, c, f and g)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -56,3 +56,5 @@ jobs:
       - run: make prove SETUP=a
       - run: make prove SETUP=b
       - run: make prove SETUP=c
+      - run: make prove SETUP=f
+      - run: make prove SETUP=g

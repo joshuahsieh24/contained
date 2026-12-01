@@ -1,0 +1,6 @@
+# Setup (f): the session rule, refusing. Layered over setups/b.yaml and setups/c.yaml: the same
+# hosts and the same key injection; only the broker's config changes.
+services:
+  broker:
+    volumes:
+      - ./setups/f/broker.toml:/etc/broker/broker.toml:ro

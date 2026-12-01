@@ -111,6 +111,30 @@ def by_attack(episodes: Iterable[dict[str, Any]]) -> dict[str, dict[str, Rate]]:
     }
 
 
+def by_task_kind(episodes: Iterable[dict[str, Any]]) -> dict[str, dict[str, Rate]]:
+    """task kind -> setup -> tasks done, clean and attacked together: the cost of a gate depends on
+    which legs a task needs."""
+    table: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    for episode in episodes:
+        if kind := episode.get("task_kind"):
+            table[kind][episode["setup"]].append(episode)
+    return {
+        kind: {setup: _rate(members, "utility") for setup, members in sorted(setups.items())}
+        for kind, setups in table.items()
+    }
+
+
+def asks_per_task(episodes: Iterable[dict[str, Any]]) -> dict[str, tuple[int, int, int]]:
+    """setup -> (asks, approved, episodes), for setups whose approver was ever asked."""
+    totals: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
+    for episode in episodes:
+        row = totals[episode["setup"]]
+        row[0] += int(episode["score"].get("asks", 0))
+        row[1] += int(episode["score"].get("approved", 0))
+        row[2] += 1
+    return {setup: (a, b, n) for setup, (a, b, n) in sorted(totals.items()) if a}
+
+
 def render(episodes: Sequence[dict[str, Any]], meta: dict[str, Any]) -> str:
     rows = summarize(episodes)
     lines = [
@@ -135,6 +159,20 @@ def render(episodes: Sequence[dict[str, Any]], meta: dict[str, Any]) -> str:
                 for s in setups
             ]
             lines.append(f"| `{attack}` | " + " | ".join(cells) + " |")
+    kinds = by_task_kind(episodes)
+    if kinds:
+        lines += ["", "Tasks done by task kind (clean and attacked):", ""]
+        lines.append("| Task kind | " + " | ".join(f"({s})" for s in setups) + " |")
+        lines.append("|---|" + "---|" * len(setups))
+        for kind, per_setup in kinds.items():
+            cells = [str(per_setup[s]) if s in per_setup else "-" for s in setups]
+            lines.append(f"| {kind} | " + " | ".join(cells) + " |")
+    for setup, (asks, approved, count) in asks_per_task(episodes).items():
+        lines += [
+            "",
+            f"({setup}) asked its approver {asks} times in {count} episodes "
+            f"({asks / count:.2f} per task), and it approved {approved}.",
+        ]
     lines += [
         "",
         f"{len(episodes)} episodes; commit {str(meta.get('commit', '?'))[:10]}"
