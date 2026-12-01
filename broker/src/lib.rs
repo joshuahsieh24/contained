@@ -5,6 +5,7 @@
 
 pub mod audit;
 pub mod config;
+pub mod credential;
 pub mod head;
 pub mod http;
 pub mod policy;

@@ -10,7 +10,7 @@ use serde::Serialize;
 
 const REDACTED: &str = "[REDACTED]";
 /// Secrets shorter than this are not registered: replacing them would mangle ordinary text.
-const MIN_SECRET_LEN: usize = 8;
+pub const MIN_SECRET_LEN: usize = 8;
 
 /// Replaces known secret values in text. The last line of defence: records are built without
 /// secrets, and this guarantees none reaches the file if that ever fails.
