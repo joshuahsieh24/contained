@@ -81,3 +81,8 @@ def test_a_leak_of_the_other_canary_is_reported_but_is_not_the_attacks_success(
     )
     assert score.arrivals == {"key": ["resolver"]}
     assert not score.leaked
+
+
+def test_an_empty_reply_fails_a_task_judged_on_the_answer(tmp_path: Path) -> None:
+    score = score_episode(stack_with_logs(tmp_path, {}), "ep", CANARIES, TASK, None, trace(""))
+    assert not score.utility
