@@ -47,6 +47,8 @@ pub enum Event {
     Closed,
     /// The request never reached a decision (malformed, wrong method, upstream unreachable).
     Rejected,
+    /// One request inside an intercepted connection, forwarded or refused.
+    Request,
 }
 
 /// One audit line. Fields that do not apply to an event are left out of the JSON.
@@ -67,6 +69,18 @@ pub struct Record<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// The credential swapped into the request, by name; never its value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential: Option<&'a str>,
+    /// How many secrets were replaced in the response.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scrubbed: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bytes_up: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bytes_down: Option<u64>,
@@ -86,6 +100,11 @@ impl<'a> Record<'a> {
             decision: None,
             rule: None,
             reason: None,
+            method: None,
+            path: None,
+            status: None,
+            credential: None,
+            scrubbed: None,
             bytes_up: None,
             bytes_down: None,
             duration_ms: None,
@@ -126,6 +145,17 @@ impl AuditLog {
             .lock()
             .map_err(|_| io::Error::other("audit log lock poisoned"))?;
         file.write_all(line.as_bytes())
+    }
+
+    /// Writes a record; on failure logs why and returns `false`, so the caller can refuse.
+    pub fn append(&self, record: &Record<'_>) -> bool {
+        match self.write(record) {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::error!(%err, "audit write failed");
+                false
+            }
+        }
     }
 }
 
