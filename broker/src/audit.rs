@@ -134,7 +134,7 @@ impl AuditLog {
 mod tests {
     use super::*;
 
-    const SECRET: &str = "mk_live_0123456789abcdef0123456789abcdef";
+    const SECRET: &str = "fixture-value-that-must-not-be-logged";
 
     #[test]
     fn redactor_replaces_every_occurrence() {

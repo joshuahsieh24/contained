@@ -7,6 +7,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use contained_broker::audit::{AuditLog, Redactor};
 use contained_broker::config::Config;
 use contained_broker::policy::Allowlist;
@@ -203,10 +205,11 @@ async fn malformed_request_is_refused() {
 #[tokio::test]
 async fn session_label_is_recorded() {
     let h = Harness::start().await;
-    // "episode-7:x"
-    let head =
-        "CONNECT evil.test:443 HTTP/1.1\r\nProxy-Authorization: Basic ZXBpc29kZS03Ong=\r\n\r\n";
-    let (_socket, response) = h.request(head).await;
+    let credential = BASE64.encode("episode-7:ignored");
+    let head = format!(
+        "CONNECT evil.test:443 HTTP/1.1\r\nProxy-Authorization: Basic {credential}\r\n\r\n"
+    );
+    let (_socket, response) = h.request(&head).await;
     assert!(response.starts_with("HTTP/1.1 403 "), "{response}");
     assert_eq!(h.audit(1).await[0]["session"], "episode-7");
 }

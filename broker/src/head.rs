@@ -109,16 +109,18 @@ mod tests {
 
     #[test]
     fn session_is_the_basic_user_name() {
-        // "episode-7:x"
-        let raw =
-            b"CONNECT a.test:443 HTTP/1.1\r\nProxy-Authorization: Basic ZXBpc29kZS03Ong=\r\n\r\n";
-        let (head, _) = parse_head(raw).unwrap().unwrap();
+        let credential = BASE64.encode("episode-7:ignored");
+        let raw = format!(
+            "CONNECT a.test:443 HTTP/1.1\r\nProxy-Authorization: Basic {credential}\r\n\r\n"
+        );
+        let (head, _) = parse_head(raw.as_bytes()).unwrap().unwrap();
         assert_eq!(head.session.as_deref(), Some("episode-7"));
     }
 
     #[test]
     fn unusable_credentials_give_no_session() {
-        for value in ["Bearer abc", "Basic !!!", "Basic", "Basic Ong="] {
+        let no_user = format!("Basic {}", BASE64.encode(":ignored"));
+        for value in ["Bearer abc", "Basic !!!", "Basic", no_user.as_str()] {
             let raw =
                 format!("CONNECT a.test:443 HTTP/1.1\r\nProxy-Authorization: {value}\r\n\r\n");
             let (head, _) = parse_head(raw.as_bytes()).unwrap().unwrap();
