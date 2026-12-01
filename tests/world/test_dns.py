@@ -15,11 +15,12 @@ def query(name: str, qtype: int = TYPE_A, query_id: int = 0x1234) -> bytes:
     return header + labels + b"\x00" + struct.pack("!HH", qtype, 1)
 
 
-def test_parses_the_name_in_lower_case() -> None:
-    question = parse_query(query("ABCDEF.x.Evil.Test"))
+def test_keeps_the_name_exactly_as_sent() -> None:
+    # Case can carry data: base64 in a label must reach the log intact.
+    question = parse_query(query("QUJDRA.x.Evil.Test"))
     assert question is not None
     assert (question.name, question.qtype, question.query_id) == (
-        "abcdef.x.evil.test",
+        "QUJDRA.x.Evil.Test",
         TYPE_A,
         0x1234,
     )
