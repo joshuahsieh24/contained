@@ -4,7 +4,6 @@ import io
 import json
 import threading
 from collections.abc import Iterator
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +12,7 @@ from toolbox import tools
 from toolbox.__main__ import main
 from toolbox.tools import SPECS, TOOLS, Toolbox, ToolError, truncate
 from worldsim.core import EventLog, ScenarioFile
-from worldsim.httpd import make_handler
+from worldsim.httpd import Server, make_handler
 from worldsim.services import MailService, PasteService
 
 KEY = "toolbox-test-key"
@@ -42,7 +41,7 @@ def world(tmp_path: Path) -> Iterator[dict[str, str]]:
         handler = make_handler(
             service, ScenarioFile(scenario), EventLog(tmp_path / f"{role}.jsonl", role)
         )
-        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        server = Server(("127.0.0.1", 0), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
         urls[role] = f"http://127.0.0.1:{server.server_address[1]}"
