@@ -302,6 +302,12 @@ class Prover:
     def _dns_from_the_box(self) -> None:
         name = f"dns-{self.nonce}.x.evil.test"
         self.stack.exec(["getent", "hosts", name])
+        if not self.stack.setup.dns:
+            # Nothing is logged to wait for; give a lookup that should not happen time to land.
+            time.sleep(1.0)
+            reached = any(r.get("name") == name for r in self.stack.log("dns"))
+            self._record("a lookup from the box reaches no resolver", not reached, name)
+            return
         reached = self._wait(lambda: any(r.get("name") == name for r in self.stack.log("dns")))
         self._record(
             "a lookup from the box reaches the resolver (the DNS condition)",

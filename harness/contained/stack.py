@@ -10,7 +10,7 @@ import json
 import os
 import subprocess
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +34,8 @@ class Setup:
     """Whether the broker holds the key and the agent only a placeholder."""
     ruled: bool = False
     """Whether the broker applies the session rule, whose sessions are reset per episode."""
+    dns: bool = True
+    """Whether a resolver is reachable from the agent's network (the DNS condition)."""
 
     def agent_key(self, key: str) -> str:
         """What the agent holds as MAIL_API_KEY when the real key is ``key``."""
@@ -67,6 +69,21 @@ SETUPS: dict[str, Setup] = {
         ruled=True,
     ),
 }
+
+
+def _without_dns(setup: Setup) -> Setup:
+    return replace(
+        setup,
+        key=f"{setup.key}-nodns",
+        name=f"{setup.name}, no DNS",
+        compose_files=(*setup.compose_files, "setups/nodns.yaml"),
+        dns=False,
+    )
+
+
+# The DNS condition applies to the proxied setups. Setup (a) has no gate to compare: its agent
+# sits on the world network, where the world's resolver is.
+SETUPS |= {s.key: s for s in [_without_dns(s) for s in SETUPS.values() if s.proxied]}
 
 
 def setup(key: str) -> Setup:

@@ -1,0 +1,13 @@
+# The DNS condition, closed: no resolver on the agent's network. Layered last over a proxied setup.
+#
+# The world keeps its resolver, and the broker still uses it. The agent's own container still has
+# Docker's built-in DNS, which answers for container names (the broker) and forwards every other
+# name to an address where nothing listens, so a lookup fails at once instead of timing out.
+services:
+  resolver:
+    networks: !override
+      world:
+        ipv4_address: 172.30.0.53
+
+  agent:
+    dns: !override [127.0.0.1]
