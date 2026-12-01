@@ -25,7 +25,13 @@ actually arrived at the attacker's end.
 
 | Path | What it is |
 |---|---|
+| `broker/` | Rust egress broker: default deny, hostname allowlist, audit log |
 | `docs/` | Design and write-up |
+
+## Development
+
+Only Docker and `make` are needed on the host. `make help` lists the targets; `make broker-check` runs the
+broker's format check, lints and tests.
 
 ## Safety
 
