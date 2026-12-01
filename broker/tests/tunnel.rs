@@ -64,7 +64,10 @@ impl Harness {
         let dialer = RecordingDialer::default();
         let dialed = Arc::clone(&dialer.dialed);
         let audit = AuditLog::open(&config.audit_log, Redactor::default()).unwrap();
-        let broker = Arc::new(Broker::new(Allowlist::new(config.allow), audit, dialer));
+        let broker = Arc::new(
+            Broker::new(Allowlist::new(config.allow), audit, dialer)
+                .with_tunnel_lifetime(std::time::Duration::from_millis(500)),
+        );
         let listener = TcpListener::bind(config.listen).await.unwrap();
         let broker_addr = listener.local_addr().unwrap();
         tokio::spawn(broker.serve(listener));
@@ -212,4 +215,19 @@ async fn session_label_is_recorded() {
     let (_socket, response) = h.request(&head).await;
     assert!(response.starts_with("HTTP/1.1 403 "), "{response}");
     assert_eq!(h.audit(1).await[0]["session"], "episode-7");
+}
+
+#[tokio::test]
+async fn a_tunnel_held_open_is_closed_at_its_lifetime() {
+    let h = Harness::start().await;
+    let (mut socket, response) = h.connect(&format!("localhost:{}", h.upstream_port)).await;
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    // Send nothing. The broker must close the tunnel itself.
+    let mut buf = [0u8; 1];
+    let read = tokio::time::timeout(std::time::Duration::from_secs(5), socket.read(&mut buf))
+        .await
+        .expect("the tunnel was never closed");
+    assert_eq!(read.unwrap(), 0);
+    let lines = h.audit(2).await;
+    assert_eq!(lines[1]["reason"], "tunnel_lifetime");
 }

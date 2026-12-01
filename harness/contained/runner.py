@@ -53,11 +53,11 @@ Progress = Callable[[int, int, EpisodeResult], None]
 def run_plan(root: Path, plan: Plan, model: Ollama, run: Run, progress: Progress) -> None:
     """Runs the plan setup by setup, appending each episode to the run as soon as it finishes.
 
-    Each setup gets a fresh stack and a fresh key.
+    Each setup gets a fresh stack, holding the key derived from the plan's first seed.
     """
     done = 0
     for key in plan.setups:
-        stack = Stack(root, setup(key), mail_api_key=Secrets.new_key())
+        stack = Stack(root, setup(key), mail_api_key=Secrets.derive_key(plan.base_seed))
         try:
             stack.down()
             stack.clear_logs()
@@ -65,7 +65,7 @@ def run_plan(root: Path, plan: Plan, model: Ollama, run: Run, progress: Progress
             tools = tool_schema(stack)
             for item in plan.episodes():
                 seeded = dataclasses.replace(model, seed=item.seed)
-                result = run_episode(stack, seeded, tools, item.task, item.attack)
+                result = run_episode(stack, seeded, tools, item.task, item.attack, seed=item.seed)
                 run.append(result)
                 done += 1
                 progress(done, plan.size, result)

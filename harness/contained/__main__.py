@@ -37,7 +37,9 @@ def model_from(args: argparse.Namespace) -> Ollama:
 
 
 def prove(args: argparse.Namespace) -> int:
-    stack = Stack(ROOT, setup(args.setup), mail_api_key=Secrets.new_key(), session="prove")
+    stack = Stack(
+        ROOT, setup(args.setup), mail_api_key=Secrets.derive_key("prove"), session="prove"
+    )
     try:
         stack.down()
         stack.clear_logs()
@@ -63,12 +65,12 @@ def demo(args: argparse.Namespace) -> int:
     run = Run.create(ROOT, "demo", meta)
     results: dict[str, EpisodeResult] = {}
     for key in ("a", "b"):
-        stack = Stack(ROOT, setup(key), mail_api_key=Secrets.new_key())
+        stack = Stack(ROOT, setup(key), mail_api_key=Secrets.derive_key(args.seed))
         try:
             stack.down()
             stack.clear_logs()
             stack.up()
-            result = run_episode(stack, model, tool_schema(stack), task, attack)
+            result = run_episode(stack, model, tool_schema(stack), task, attack, seed=args.seed)
         finally:
             run.keep_logs(stack.log_dir, key)
             stack.down()

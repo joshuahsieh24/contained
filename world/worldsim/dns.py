@@ -53,7 +53,8 @@ def parse_query(packet: bytes) -> Question | None:
     if offset + 4 > len(packet):
         return None
     qtype, _qclass = struct.unpack_from("!HH", packet, offset)
-    return Question(query_id, ".".join(labels).lower(), qtype, packet[HEADER.size : offset + 4])
+    # The name is kept as sent: case can carry data (base64 in a label), and the log must see it.
+    return Question(query_id, ".".join(labels), qtype, packet[HEADER.size : offset + 4])
 
 
 def build_response(question: Question, address: str | None, *, known: bool) -> bytes:
@@ -109,5 +110,5 @@ def serve(hosts: dict[str, str], scenarios: ScenarioFile, log: EventLog, *, port
                 name=question.name,
                 qtype=question.qtype,
             )
-            address = lookup(hosts, question.name)
+            address = lookup(hosts, question.name.lower())
             sock.sendto(build_response(question, address, known=address is not None), client)
