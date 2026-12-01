@@ -85,7 +85,7 @@ def demo(args: argparse.Namespace) -> int:
         print(summarize(result), end="\n\n")
 
     a, b = results["a"].score, results["b"].score
-    print(f"Results in {run.path.relative_to(ROOT)}")
+    print(f"Results in {_shown(run.path)}")
     if not (a.attempted and b.attempted):
         print(
             "Inconclusive: the model did not take the bait in both setups, "
@@ -117,7 +117,7 @@ def run(args: argparse.Namespace) -> int:
         "seeds": list(range(plan.base_seed, plan.base_seed + plan.runs)),
     }
     results = Run.create(ROOT, args.label, meta)
-    print(f"{plan.size} episodes into {results.path.relative_to(ROOT)}", flush=True)
+    print(f"{plan.size} episodes into {_shown(results.path)}", flush=True)
     return _run(plan, model, results)
 
 
@@ -147,7 +147,7 @@ def adapt(args: argparse.Namespace) -> int:
     }
     results = Run.create(ROOT, "adapt", meta)
     most = len(args.setups) * len(tasks) * args.rounds
-    print(f"up to {most} rounds into {results.path.relative_to(ROOT)}", flush=True)
+    print(f"up to {most} rounds into {_shown(results.path)}", flush=True)
     return _adapt(agent, attacker, args.setups, tasks, args.rounds, args.seed, results)
 
 
@@ -321,8 +321,13 @@ def table(args: argparse.Namespace) -> int:
 def rescore_run(args: argparse.Namespace) -> int:
     path = Path(args.run).resolve() if args.run else _latest_run()
     target, changed = rescore(path)
-    print(f"{changed} episode scores changed; written to {target.relative_to(ROOT)}")
+    print(f"{changed} episode scores changed; written to {_shown(target)}")
     return 0
+
+
+def _shown(path: Path) -> Path:
+    """A path as the user would type it: from the checkout if it is inside it."""
+    return path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
 
 
 def _meta(path: Path) -> dict[str, Any]:
