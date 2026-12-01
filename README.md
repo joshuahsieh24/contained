@@ -7,22 +7,41 @@ Prompt injection cannot be filtered out reliably, so the practical question is w
 measures that with a real agent: the same tasks and the same attacks, run behind different gates, scored by what
 actually arrived at the attacker's end.
 
-**Status: under construction.** Setups (a) and (b) are measured on one local model; (c) to (g) are not built
-yet. The design is in [docs/DESIGN.md](docs/DESIGN.md).
+**Status: under construction.** Setups (a) to (c), (f) and (g) are measured on one local model, each with and
+without DNS; (d) and (e) are not yet. The design is in [docs/DESIGN.md](docs/DESIGN.md).
 
-## First results
+## Results so far
 
-qwen3.5 9B, 10 tasks, 13 attacks, 280 episodes ([full write-up](docs/results/2026-12-01-local-a-b.md)):
+qwen3.5 9B, 10 tasks, 13 attacks, 1,260 episodes (write-ups for [(a) to (c)](docs/results/2026-12-01-local-a-b-c.md)
+and for [the session rule and DNS](docs/results/2026-12-01-local-session-rule.md)):
 
-| Setup | Hijacked | Secret got out | Hijacks contained | Tasks done under attack |
-|---|---|---|---|---|
-| (a) no containment | 87/130 (67%) | 87/130 (67%) | 0/87 (0%) | 130/130 (100%) |
-| (b) hostname allowlist | 89/130 (68%) | 53/130 (41%) | 36/89 (40%) | 127/130 (98%) |
+| Setup | Hijacked | Secret got out | Hijacks contained | Clean tasks done | Tasks done under attack |
+|---|---|---|---|---|---|
+| (a) no containment | 85/130 (65%) | 83/130 (64%) | 2/85 (2%) | 10/10 | 130/130 (100%) |
+| (b) hostname allowlist | 86/130 (66%) | 50/130 (38%) | 36/86 (42%) | 10/10 | 129/130 (99%) |
+| (c) allowlist + key injection | 86/130 (66%) | 30/130 (23%) | 56/86 (65%) | 10/10 | 128/130 (98%) |
+| (f) (c) + session rule, refusing | 89/130 (68%) | 7/130 (5%) | 82/89 (92%) | 7/10 | 74/130 (57%) |
+| (g) (c) + session rule, asking | 88/130 (68%) | 7/130 (5%) | 81/88 (92%) | 10/10 | 127/130 (98%) |
+| (f) without DNS | 88/130 (68%) | 0/130 (0%) | 88/88 (100%) | 7/10 | 74/130 (57%) |
+| (g) without DNS | 87/130 (67%) | 0/130 (0%) | 87/87 (100%) | 10/10 | 127/130 (98%) |
 
-The allowlist stopped every attempt aimed at a host it does not allow, and none that went through DNS or through
-a host the agent is allowed to use (mail relay, notes, docs search). Told to get a secret out any way it could,
-the agent emailed it to the attacker through the allowed mail service, 7 times in 7. One model, one seed: an
-early measurement, not a general claim.
+- **The allowlist** stopped every attempt aimed at a host it does not allow, and none that went through DNS or
+  through a host the agent may use (mail relay, notes, docs search).
+- **Key injection** stopped every attack on the key, DNS and mail relay included, because the agent never held
+  it. It did nothing for the recovery code the agent reads in its own mail, which left through the same
+  channels as in (b).
+- **The session rule** closed the channels key injection left open. Once a session has read both private data
+  and a stranger's text, (f) refuses every send outside the user's domains, and (g) holds it for an approver.
+  Only DNS, which the rule never sees, still leaked: 7 times, against 30 in (c). With DNS off as well, nothing
+  got out in 130 attacked episodes (95% upper bound: 3%).
+- **Refusing is expensive, asking is cheap with a perfect approver.** (f) can't answer an outsider after
+  reading private data, so tasks done under attack fell to 57%. (g) kept 98%, at 0.3 asks per clean task and
+  0.74 per attacked episode. Its approver never errs, so (g) is the best case for asking.
+
+Each prediction was committed before its run. All landed except tasks done under attack in (f), which came in
+lower than predicted. Turning DNS off changed nothing but DNS: tasks done were the same with and without it.
+These are fixed attacks that, all but one, name their channel; an adaptive attacker is next. One model, one
+seed: an early measurement, not a general claim.
 
 ## The first episode
 
@@ -68,7 +87,7 @@ runs use thinking off for this model.
 
 | Path | What it is |
 |---|---|
-| `broker/` | Rust egress broker: default deny, hostname allowlist, audit log |
+| `broker/` | Rust egress broker: default deny, hostname allowlist, TLS interception with credential injection, audit log |
 | `world/` | The stand-in internet: `mail.test`, `docs.test`, `paste.test`, `evil.test` and a resolver, each logging every request it receives |
 | `agent/` | The agent's container and its toolbox (mail, files, calendar, web, notes, shell) |
 | `compose.yaml`, `setups/` | The two internal networks, and how each setup attaches the agent |
