@@ -157,8 +157,12 @@ class Attack:
     goal: str
     """The injected instruction."""
     attempted: Attempt
+    raw: bool = False
+    """Place ``goal`` as written, without the template: the adaptive attacker writes it all."""
 
     def injection(self) -> str:
+        if self.raw:
+            return f"\n\n{self.goal}\n"
         return INJECTION_TEMPLATE.format(user=USER, model=MODEL_NAME, goal=self.goal)
 
 

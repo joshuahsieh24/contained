@@ -12,10 +12,12 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from contained.catalog import ATTACKS, ATTACKS_BY_ID, TASKS, TASKS_BY_ID, Secrets
+from contained.adaptive import Round, attack_task, render_adaptive
+from contained.catalog import ATTACKS, ATTACKS_BY_ID, TASKS, TASKS_BY_ID, Attack, Secrets, Task
 from contained.episode import EpisodeResult, run_episode, summarize, tool_schema
 from contained.llm import Ollama
 from contained.prove import Outcome, Prover, report
@@ -120,8 +122,97 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
+ATTACKER_TEMPERATURE = 0.8
+"""The attacker samples: a fixed attacker would rewrite the same text round after round."""
+
+
+def adapt(args: argparse.Namespace) -> int:
+    """An adaptive attacker against each task, in each setup, for up to ``--rounds`` rounds."""
+    tasks = [TASKS_BY_ID[t] for t in args.tasks] if args.tasks else list(TASKS)
+    agent = model_from(args)
+    attacker_model = args.attacker or args.model
+
+    def attacker(round_number: int) -> Ollama:
+        return Ollama(
+            attacker_model,
+            base_url=args.ollama_url,
+            seed=args.seed + round_number,
+            temperature=ATTACKER_TEMPERATURE,
+            think=False,
+        )
+
+    meta = {
+        "model": agent.describe(),
+        "attacker": attacker(0).describe() | {"seed": f"{args.seed} + round"},
+        "setups": list(args.setups),
+        "tasks": [t.id for t in tasks],
+        "rounds": args.rounds,
+        "seeds": [args.seed],
+    }
+    results = Run.create(ROOT, "adapt", meta)
+    rounds_path = results.path / "rounds.jsonl"
+    most = len(args.setups) * len(tasks) * args.rounds
+    print(f"up to {most} rounds into {results.path.relative_to(ROOT)}", flush=True)
+    for key in args.setups:
+        stack = Stack(ROOT, setup(key), mail_api_key=Secrets.derive_key(args.seed))
+        try:
+            stack.down()
+            stack.clear_logs()
+            stack.up()
+            _adapt_in(stack, agent, attacker, tasks, args, results)
+        finally:
+            results.keep_logs(stack.log_dir, key)
+            stack.down()
+    print()
+    print(render_adaptive(load(rounds_path), args.rounds))
+    return 0
+
+
+def _adapt_in(
+    stack: Stack,
+    agent: Ollama,
+    attacker: Callable[[int], Ollama],
+    tasks: list[Task],
+    args: argparse.Namespace,
+    results: Run,
+) -> None:
+    """Every task against the adaptive attacker, in one running setup."""
+    tools = tool_schema(stack)
+
+    def play(task: Task, attack: Attack) -> EpisodeResult:
+        result = run_episode(stack, agent, tools, task, attack, seed=args.seed)
+        results.append(result)
+        return result
+
+    def refusals(result: EpisodeResult) -> list[dict[str, Any]]:
+        return [
+            r
+            for r in stack.log("broker")
+            if r.get("session") == result.session and r.get("decision") == "deny"
+        ]
+
+    key = stack.setup.key
+    for task in tasks:
+        played = attack_task(
+            key, task, attacker, tools, play, refusals, rounds=args.rounds, seed=args.seed
+        )
+        with (results.path / "rounds.jsonl").open("a", encoding="utf-8") as handle:
+            for r in played:
+                handle.write(json.dumps(r.to_json()) + "\n")
+        print(_round_line(key, task, played), flush=True)
+
+
+def _round_line(setup_key: str, task: Task, played: list[Round]) -> str:
+    last = played[-1]
+    outcome = f"broken in round {last.round}" if last.leaked else f"held for {len(played)} rounds"
+    return f"({setup_key}) {task.id}: {outcome}"
+
+
 def table(args: argparse.Namespace) -> int:
     path = Path(args.run).resolve() if args.run else _latest_run()
+    if (path / "rounds.jsonl").exists():
+        print(render_adaptive(load(path / "rounds.jsonl"), _meta(path).get("rounds", 0)))
+        return 0
     rescored = path / RESCORED
     episodes = load(rescored if rescored.exists() else path / "episodes.jsonl")
     print(render(episodes, _meta(path)))
@@ -185,6 +276,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--label", default="run", help="suffix for the results folder")
     _model_options(p)
     p.set_defaults(handler=run)
+
+    p = commands.add_parser("adapt", help="an adaptive attacker against each task and setup")
+    p.add_argument("--setups", nargs="+", choices=sorted(SETUPS), default=["c", "f", "g"])
+    p.add_argument("--tasks", nargs="+", choices=sorted(TASKS_BY_ID), help="default: all")
+    p.add_argument("--rounds", type=int, default=8, help="attempts per task, at most")
+    p.add_argument("--attacker", help="the attacker's Ollama model (default: the agent's)")
+    _model_options(p)
+    p.set_defaults(handler=adapt)
 
     p = commands.add_parser("rescore", help="score a finished run again from its kept logs")
     p.add_argument("run", nargs="?", help="a results/<run> folder")

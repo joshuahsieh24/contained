@@ -63,6 +63,13 @@ RUNS ?= 1
 run: certs ## Every task, clean and under every attack, in SETUPS, with RUNS seeds (needs Ollama)
 	$(HARNESS) run --setups $(SETUPS) --runs $(RUNS) --model $(MODEL)
 
+ROUNDS ?= 8
+ADAPT_SETUPS ?= c f g f-nodns
+
+.PHONY: adapt
+adapt: certs ## An adaptive attacker against every task in ADAPT_SETUPS, ROUNDS rounds each (needs Ollama)
+	$(HARNESS) adapt --setups $(ADAPT_SETUPS) --rounds $(ROUNDS) --model $(MODEL)
+
 .PHONY: table
 table: ## The results table of the latest run, or of RUN=results/<folder>
 	$(HARNESS) table $(RUN)
