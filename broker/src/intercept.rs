@@ -101,7 +101,7 @@ impl Interceptor {
                         }
                         _ => Refusal::new("400 Bad Request", "bad_request"),
                     };
-                    refuse(&mut client, accepted, None, refusal, Verdict::Deny).await;
+                    refuse(&mut client, accepted, None, None, refusal, Verdict::Deny).await;
                     break;
                 }
                 Ok(Ok(Some(head))) => head,
@@ -130,7 +130,7 @@ impl Interceptor {
         let framing = match check(&head, accepted.target) {
             Ok(framing) => framing,
             Err(refusal) => {
-                refuse(client, accepted, Some(&head), refusal, Verdict::Deny).await;
+                refuse(client, accepted, Some(&head), None, refusal, Verdict::Deny).await;
                 return false;
             }
         };
@@ -149,12 +149,12 @@ impl Interceptor {
             Ok(Ok(body)) => body,
             Ok(Err(HttpError::BodyTooLarge)) => {
                 let refusal = Refusal::new("413 Content Too Large", "body_too_large");
-                refuse(client, accepted, Some(&head), refusal, Verdict::Deny).await;
+                refuse(client, accepted, Some(&head), None, refusal, Verdict::Deny).await;
                 return false;
             }
             Ok(Err(_)) | Err(_) => {
                 let refusal = Refusal::new("400 Bad Request", "bad_body");
-                refuse(client, accepted, Some(&head), refusal, Verdict::Deny).await;
+                refuse(client, accepted, Some(&head), None, refusal, Verdict::Deny).await;
                 return false;
             }
         };
@@ -168,13 +168,15 @@ impl Interceptor {
         let mut response = match self.upstream(accepted, &request, &head.method).await {
             Ok(response) => response,
             Err(refusal) => {
-                refuse(client, accepted, Some(&head), refusal, Verdict::Error).await;
+                let verdict = Verdict::Error;
+                refuse(client, accepted, Some(&head), credential, refusal, verdict).await;
                 return false;
             }
         };
         if !response.body.is_empty() && compressed(&response) {
             let refusal = Refusal::new("502 Bad Gateway", "compressed_response");
-            refuse(client, accepted, Some(&head), refusal, Verdict::Error).await;
+            let verdict = Verdict::Error;
+            refuse(client, accepted, Some(&head), credential, refusal, verdict).await;
             return false;
         }
         let scrubbed = self.credentials.scrub_response(&mut response);
@@ -195,7 +197,8 @@ impl Interceptor {
         record.bytes_down = Some(response.body.len() as u64);
         record.duration_ms = Some(started.elapsed().as_millis());
         // The CONNECT that opened this connection was audited before any byte moved. A request
-        // that cannot be recorded ends the connection, so at most one goes unrecorded.
+        // that cannot be recorded ends the connection, so at most one goes unrecorded; so does
+        // one still in flight when the connection's lifetime runs out.
         let audited = accepted.audit.append(&record);
         sent && audited && !close
     }
@@ -247,10 +250,13 @@ enum Verdict {
     Error,
 }
 
+/// Answers with a refusal and audits it. `credential` names one already swapped into a
+/// request that went upstream before the failure.
 async fn refuse<S, D>(
     client: &mut Reader<S>,
     accepted: &Accepted<'_, D>,
     head: Option<&RequestHead>,
+    credential: Option<&str>,
     refusal: Refusal,
     verdict: Verdict,
 ) where
@@ -261,6 +267,7 @@ async fn refuse<S, D>(
         None => base_record(accepted),
     };
     record.decision = (verdict == Verdict::Deny).then_some("deny");
+    record.credential = credential;
     record.reason = Some(refusal.reason);
     record.status = Some(refusal.code());
     accepted.audit.append(&record);
