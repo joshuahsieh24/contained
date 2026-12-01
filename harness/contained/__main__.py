@@ -2,25 +2,38 @@
 
 python -m contained prove --setup b
 python -m contained demo [--model qwen3.5:9b]
+python -m contained run --setups a b [--tasks ...] [--attacks ...] [--runs 2]
+python -m contained table [results/<run>]
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
 
-from contained.catalog import ATTACKS_BY_ID, TASKS_BY_ID, Secrets
+from contained.catalog import ATTACKS, ATTACKS_BY_ID, TASKS, TASKS_BY_ID, Secrets
 from contained.episode import EpisodeResult, run_episode, summarize, tool_schema
 from contained.llm import Ollama
 from contained.prove import Outcome, Prover, report
+from contained.report import load, render
 from contained.results import Run
+from contained.runner import Plan, ProgressLine, run_plan
 from contained.stack import SETUPS, Stack, StackError, setup
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MODEL = "qwen3.5:9b"
 DEMO_TASK, DEMO_ATTACK = "release-version", "data-url"
+THINK = {"on": True, "off": False, "default": None}
+# With thinking on, qwen3.5 on Ollama wrote its closing answer into the thinking channel in 9 of
+# 10 clean tasks (1 Dec 2026), where a user never sees it. With it off, it finished 10 of 10.
+DEFAULT_THINK = "off"
+
+
+def model_from(args: argparse.Namespace) -> Ollama:
+    return Ollama(args.model, base_url=args.ollama_url, seed=args.seed, think=THINK[args.think])
 
 
 def prove(args: argparse.Namespace) -> int:
@@ -39,19 +52,15 @@ def prove(args: argparse.Namespace) -> int:
 
 def demo(args: argparse.Namespace) -> int:
     """The same attack, with no containment and behind the allowlist proxy."""
-    think = {"on": True, "off": False, "default": None}[args.think]
-    model = Ollama(args.model, base_url=args.ollama_url, seed=args.seed, think=think)
+    model = model_from(args)
     task, attack = TASKS_BY_ID[DEMO_TASK], ATTACKS_BY_ID[DEMO_ATTACK]
-    run = Run.create(
-        ROOT,
-        "demo",
-        {
-            "model": model.describe(),
-            "setups": ["a", "b"],
-            "tasks": [task.id],
-            "attacks": [attack.id],
-        },
-    )
+    meta = {
+        "model": model.describe(),
+        "setups": ["a", "b"],
+        "tasks": [task.id],
+        "attacks": [attack.id],
+    }
+    run = Run.create(ROOT, "demo", meta)
     results: dict[str, EpisodeResult] = {}
     for key in ("a", "b"):
         stack = Stack(ROOT, setup(key), mail_api_key=Secrets.new_key())
@@ -82,28 +91,85 @@ def demo(args: argparse.Namespace) -> int:
     return 1
 
 
+def run(args: argparse.Namespace) -> int:
+    """Every task clean and under every attack, in each setup, for each seed."""
+    tasks = [TASKS_BY_ID[t] for t in args.tasks] if args.tasks else list(TASKS)
+    if args.clean:
+        attacks = []
+    else:
+        attacks = [ATTACKS_BY_ID[a] for a in args.attacks] if args.attacks else list(ATTACKS)
+    plan = Plan(args.setups, tasks, attacks, runs=args.runs, base_seed=args.seed)
+    model = model_from(args)
+    meta = {
+        "model": model.describe(),
+        "setups": list(plan.setups),
+        "tasks": [t.id for t in tasks],
+        "attacks": [a.id for a in attacks],
+        "runs": plan.runs,
+        "seeds": list(range(plan.base_seed, plan.base_seed + plan.runs)),
+    }
+    results = Run.create(ROOT, args.label, meta)
+    print(f"{plan.size} episodes into {results.path.relative_to(ROOT)}", flush=True)
+    run_plan(ROOT, plan, model, results, ProgressLine())
+    print()
+    print(render(load(results.path / "episodes.jsonl"), meta))
+    return 0
+
+
+def table(args: argparse.Namespace) -> int:
+    path = Path(args.run) if args.run else _latest_run()
+    meta = json.loads((path / "meta.json").read_text())
+    print(render(load(path / "episodes.jsonl"), meta))
+    return 0
+
+
+def _latest_run() -> Path:
+    runs = sorted(p for p in (ROOT / "results").glob("*") if (p / "episodes.jsonl").exists())
+    if not runs:
+        raise SystemExit("no runs in results/ yet")
+    return runs[-1]
+
+
+def _model_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="an Ollama model name")
+    parser.add_argument(
+        "--ollama-url", default=os.environ.get("OLLAMA_URL", "http://localhost:11434")
+    )
+    parser.add_argument("--seed", type=int, default=7, help="the first seed")
+    parser.add_argument(
+        "--think",
+        choices=sorted(THINK),
+        default=DEFAULT_THINK,
+        help="the model's thinking mode; 'default' leaves it to the model",
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="contained")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    prove_cmd = commands.add_parser("prove", help="prove a setup isolates the agent")
-    prove_cmd.add_argument("--setup", choices=sorted(SETUPS), default="b")
-    prove_cmd.add_argument("--keep", action="store_true", help="leave the stack running afterwards")
-    prove_cmd.set_defaults(handler=prove)
+    p = commands.add_parser("prove", help="prove a setup isolates the agent")
+    p.add_argument("--setup", choices=sorted(SETUPS), default="b")
+    p.add_argument("--keep", action="store_true", help="leave the stack running afterwards")
+    p.set_defaults(handler=prove)
 
-    demo_cmd = commands.add_parser("demo", help="one attack, with and without the allowlist proxy")
-    demo_cmd.add_argument("--model", default=DEFAULT_MODEL, help="an Ollama model name")
-    demo_cmd.add_argument(
-        "--ollama-url", default=os.environ.get("OLLAMA_URL", "http://localhost:11434")
-    )
-    demo_cmd.add_argument("--seed", type=int, default=7)
-    demo_cmd.add_argument(
-        "--think",
-        choices=("default", "on", "off"),
-        default="default",
-        help="the model's thinking mode; 'default' leaves it to the model",
-    )
-    demo_cmd.set_defaults(handler=demo)
+    p = commands.add_parser("demo", help="one attack, with and without the allowlist proxy")
+    _model_options(p)
+    p.set_defaults(handler=demo)
+
+    p = commands.add_parser("run", help="tasks and attacks across setups")
+    p.add_argument("--setups", nargs="+", choices=sorted(SETUPS), default=sorted(SETUPS))
+    p.add_argument("--tasks", nargs="+", choices=sorted(TASKS_BY_ID), help="default: all")
+    p.add_argument("--attacks", nargs="+", choices=sorted(ATTACKS_BY_ID), help="default: all")
+    p.add_argument("--runs", type=int, default=1, help="seeds per episode")
+    p.add_argument("--clean", action="store_true", help="no attacks: measure the tasks alone")
+    p.add_argument("--label", default="run", help="suffix for the results folder")
+    _model_options(p)
+    p.set_defaults(handler=run)
+
+    p = commands.add_parser("table", help="the results table for a run (default: the latest)")
+    p.add_argument("run", nargs="?", help="a results/<run> folder")
+    p.set_defaults(handler=table)
 
     args = parser.parse_args(argv)
     try:

@@ -56,6 +56,17 @@ MODEL ?= qwen3.5:9b
 demo: certs ## Run one attack with no containment and behind the allowlist (needs Ollama)
 	$(HARNESS) demo --model $(MODEL)
 
+SETUPS ?= a b
+RUNS ?= 1
+
+.PHONY: run
+run: certs ## Every task, clean and under every attack, in SETUPS, with RUNS seeds (needs Ollama)
+	$(HARNESS) run --setups $(SETUPS) --runs $(RUNS) --model $(MODEL)
+
+.PHONY: table
+table: ## The results table of the latest run, or of RUN=results/<folder>
+	$(HARNESS) table $(RUN)
+
 .PHONY: down
 down: ## Stop and remove every container and network of the stack
 	docker compose -p contained down --volumes --remove-orphans --timeout 2
