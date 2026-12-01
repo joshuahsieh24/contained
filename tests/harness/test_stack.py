@@ -29,7 +29,9 @@ def stack(tmp_path: Path, runner: FakeRunner, key: str = "b") -> Stack:
 
 
 def test_unknown_setup_names_the_known_ones() -> None:
-    with pytest.raises(ValueError, match="known: a, b, c, f, g"):
+    with pytest.raises(
+        ValueError, match="known: a, b, c, f, g, b-nodns, c-nodns, f-nodns, g-nodns"
+    ):
         setup("z")
 
 
@@ -137,3 +139,16 @@ def test_f_and_g_differ_from_c_only_by_the_session_rule() -> None:
         assert {k: v for k, v in ruled.items() if k not in ("session_rule", "endpoint")} == c
     assert f["endpoint"] == g["endpoint"]
     assert (f["session_rule"]["on_both"], g["session_rule"]["on_both"]) == ("refuse", "ask")
+
+
+def test_each_proxied_setup_also_runs_without_dns() -> None:
+    for key, base in SETUPS.items():
+        if not base.dns:
+            continue
+        variant = SETUPS.get(f"{key}-nodns")
+        if not base.proxied:
+            assert variant is None, key
+            continue
+        assert variant is not None, key
+        assert variant.compose_files == (*base.compose_files, "setups/nodns.yaml")
+        assert (variant.dns, variant.ruled, variant.injects) == (False, base.ruled, base.injects)
