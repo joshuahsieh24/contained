@@ -175,7 +175,7 @@ impl Harness {
             "listen = \"127.0.0.1:0\"\naudit_log = {audit_path:?}\nmode = \"intercept\"\n\
              [[allow]]\nname = \"echo\"\nhost = \"localhost\"\nports = [{port}]\n\
              [tls]\nca_cert = {ca_cert:?}\nca_key = {ca_key:?}\nupstream_roots = {roots:?}\n\
-             [[credential]]\nname = \"mail\"\nhost = \"localhost\"\nheader = \"authorization\"\n\
+             [[credential]]\nname = \"mail\"\nhost = \"localhost\"\nport = {port}\nheader = \"authorization\"\n\
              placeholder = \"{PLACEHOLDER}\"\nsecret_env = \"TEST_SECRET\"\n"
         ))
         .unwrap();

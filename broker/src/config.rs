@@ -76,6 +76,12 @@ struct RawCredential {
     header: String,
     placeholder: String,
     secret_env: String,
+    #[serde(default = "default_port")]
+    port: u16,
+}
+
+fn default_port() -> u16 {
+    DEFAULT_PORT
 }
 
 /// Where intercept mode finds its certificates. PEM files.
@@ -91,13 +97,14 @@ pub struct TlsFiles {
 }
 
 /// A credential the broker swaps in. The agent holds `placeholder`; in the one `header` of a
-/// request to exactly `host`, the broker replaces it with the secret read from the environment
+/// request to exactly `host` on `port`, the broker replaces it with the secret read from the environment
 /// variable `secret_env` when it starts. The secret never appears in the config file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialRule {
     pub name: String,
     /// Lower-cased.
     pub host: String,
+    pub port: u16,
     /// Lower-cased.
     pub header: String,
     pub placeholder: String,
@@ -193,11 +200,20 @@ fn credential_rules(
             _ => return Err(fail("host must be one exact hostname")),
         };
         let exact = HostPattern::Exact(host.clone());
-        if !allow.iter().any(|rule| rule.host == exact) {
-            return Err(fail("host must be named exactly by an allow rule"));
+        let port = credential.port;
+        if !allow
+            .iter()
+            .any(|rule| rule.host == exact && rule.ports.contains(&port))
+        {
+            return Err(fail(
+                "host and port must be allowed by a rule naming that exact host",
+            ));
         }
-        if rules.iter().any(|rule| rule.host == host) {
-            return Err(fail("another credential already serves this host"));
+        if rules
+            .iter()
+            .any(|rule| rule.host == host && rule.port == port)
+        {
+            return Err(fail("another credential already serves this host and port"));
         }
         if !is_token(&credential.header) {
             return Err(fail("header must be a header name"));
@@ -211,6 +227,7 @@ fn credential_rules(
         rules.push(CredentialRule {
             name: credential.name,
             host,
+            port,
             header: credential.header.to_ascii_lowercase(),
             placeholder: credential.placeholder,
             secret_env: credential.secret_env,
@@ -300,6 +317,7 @@ mod tests {
         );
         let credential = &config.credentials[0];
         assert_eq!(credential.host, "mail.test");
+        assert_eq!(credential.port, 443);
         assert_eq!(credential.header, "authorization");
         assert_eq!(credential.secret_env, "MAIL_API_KEY");
     }
@@ -333,7 +351,16 @@ mod tests {
                 "host = \"*.mail.test\"",
                 "exact hostname",
             ),
-            ("host = \"MAIL.test\"", "host = \"docs.test\"", "allow rule"),
+            (
+                "host = \"MAIL.test\"",
+                "host = \"docs.test\"",
+                "must be allowed",
+            ),
+            (
+                "host = \"MAIL.test\"",
+                "host = \"MAIL.test\"\nport = 8443",
+                "must be allowed",
+            ),
             (
                 "header = \"Authorization\"",
                 "header = \"Auth orization\"",

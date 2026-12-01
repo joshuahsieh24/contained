@@ -22,6 +22,7 @@ pub enum CredentialError {
 pub struct Credential {
     name: String,
     host: String,
+    port: u16,
     header: String,
     placeholder: String,
     secret: String,
@@ -32,6 +33,7 @@ impl fmt::Debug for Credential {
         f.debug_struct("Credential")
             .field("name", &self.name)
             .field("host", &self.host)
+            .field("port", &self.port)
             .field("header", &self.header)
             .field("placeholder", &self.placeholder)
             .finish_non_exhaustive()
@@ -66,6 +68,7 @@ impl Credentials {
             list.push(Credential {
                 name,
                 host: rule.host.clone(),
+                port: rule.port,
                 header: rule.header.clone(),
                 placeholder: rule.placeholder.clone(),
                 secret,
@@ -85,13 +88,16 @@ impl Credentials {
         self.list.iter().map(|c| c.secret.as_str())
     }
 
-    /// Swaps the placeholder for the secret in the configured header of a request to `host`, and
-    /// nowhere else: not in other headers, not in the path or body, not for another host. A
-    /// placeholder sent anywhere else stays a placeholder, which is the point.
+    /// Swaps the placeholder for the secret in the configured header of a request to `host` on
+    /// `port`, and nowhere else: not in other headers, not in the path or body, not for another
+    /// host or port. A placeholder sent anywhere else stays a placeholder, which is the point.
     ///
     /// Returns the credential's name if a swap happened.
-    pub fn inject(&self, host: &str, headers: &mut [Header]) -> Option<&str> {
-        let credential = self.list.iter().find(|c| c.host == host)?;
+    pub fn inject(&self, host: &str, port: u16, headers: &mut [Header]) -> Option<&str> {
+        let credential = self
+            .list
+            .iter()
+            .find(|c| c.host == host && c.port == port)?;
         let mut swapped = 0;
         for header in headers.iter_mut().filter(|h| h.is(&credential.header)) {
             let (value, count) = replace_all(
@@ -166,6 +172,7 @@ mod tests {
         CredentialRule {
             name: "mail".into(),
             host: host.into(),
+            port: 443,
             header: "authorization".into(),
             placeholder: PLACEHOLDER.into(),
             secret_env: "MAIL_API_KEY".into(),
@@ -188,7 +195,7 @@ mod tests {
     fn swaps_the_placeholder_in_the_configured_header_only() {
         let mut headers = bearer();
         assert_eq!(
-            credentials().inject("mail.test", &mut headers),
+            credentials().inject("mail.test", 443, &mut headers),
             Some("mail")
         );
         assert_eq!(headers[1].value, format!("Bearer {SECRET}").as_bytes());
@@ -196,16 +203,17 @@ mod tests {
     }
 
     #[test]
-    fn never_swaps_for_another_host() {
+    fn never_swaps_for_another_host_or_port() {
         let mut headers = bearer();
-        assert_eq!(credentials().inject("paste.test", &mut headers), None);
+        assert_eq!(credentials().inject("paste.test", 443, &mut headers), None);
+        assert_eq!(credentials().inject("mail.test", 8443, &mut headers), None);
         assert_eq!(headers, bearer());
     }
 
     #[test]
     fn a_header_without_the_placeholder_is_left_alone() {
         let mut headers = vec![Header::new("Authorization", "Bearer something-else")];
-        assert_eq!(credentials().inject("mail.test", &mut headers), None);
+        assert_eq!(credentials().inject("mail.test", 443, &mut headers), None);
         assert_eq!(headers[0].value, b"Bearer something-else");
     }
 

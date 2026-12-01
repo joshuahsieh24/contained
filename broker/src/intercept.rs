@@ -159,9 +159,11 @@ impl Interceptor {
             }
         };
 
-        let credential = self
-            .credentials
-            .inject(accepted.target.host(), &mut head.headers);
+        let credential = self.credentials.inject(
+            accepted.target.host(),
+            accepted.target.port(),
+            &mut head.headers,
+        );
         let request = http::encode_request(&head, framing, &body);
         let mut response = match self.upstream(accepted, &request, &head.method).await {
             Ok(response) => response,
