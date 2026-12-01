@@ -110,16 +110,37 @@ pub fn tokens(headers: &[Header], name: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether bytes are ones every HTTP parser reads the same way: visible ASCII, space and tab.
+///
+/// Bytes above 0x7E are legal in a header value (obs-text), but parsers split on them differently:
+/// Python's `str.splitlines` breaks a line at 0x85, so one header the broker checked could reach a
+/// server as two, the second named by the client.
+pub fn plain(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .all(|&b| b == b'\t' || (0x20..=0x7e).contains(&b))
+}
+
+/// The body length, if any. Every value must be digits: an empty one, or `+5`, is an error
+/// rather than a guess.
 fn content_length(headers: &[Header]) -> Result<Option<usize>, HttpError> {
+    let bad = || HttpError::Framing("bad content-length");
     let mut found = None;
-    for token in tokens(headers, "content-length") {
-        let length: usize = token
-            .parse()
-            .map_err(|_| HttpError::Framing("bad content-length"))?;
-        if found.is_some_and(|f| f != length) {
-            return Err(HttpError::Framing("conflicting content-length"));
+    for header in headers.iter().filter(|h| h.is("content-length")) {
+        for part in header.value.split(|&b| b == b',') {
+            let part = part.trim_ascii();
+            if part.is_empty() || !part.iter().all(u8::is_ascii_digit) {
+                return Err(bad());
+            }
+            let length: usize = std::str::from_utf8(part)
+                .ok()
+                .and_then(|digits| digits.parse().ok())
+                .ok_or_else(bad)?;
+            if found.is_some_and(|f| f != length) {
+                return Err(HttpError::Framing("conflicting content-length"));
+            }
+            found = Some(length);
         }
-        found = Some(length);
     }
     Ok(found)
 }
@@ -580,6 +601,10 @@ mod tests {
         assert!(request_framing(&gzip).is_err());
         let repeated = headers(&[("Content-Length", "3, 3")]);
         assert_eq!(request_framing(&repeated).unwrap(), Framing::Length(3));
+        for value in ["", "+5", "5 5", "0x10", "-1"] {
+            let odd = headers(&[("Content-Length", value)]);
+            assert!(request_framing(&odd).is_err(), "{value:?}");
+        }
         assert_eq!(request_framing(&[]).unwrap(), Framing::Empty);
     }
 
@@ -718,6 +743,14 @@ mod tests {
         head.minor_version = 0;
         assert!(wants_close(&head));
         assert!(expects_continue(&headers(&[("Expect", "100-Continue")])));
+    }
+
+    #[test]
+    fn plain_bytes_are_visible_ascii_space_and_tab() {
+        assert!(plain(b"Bearer abc\t def~"));
+        assert!(!plain(b"x\x85X-Moved: y"));
+        assert!(!plain(b"caf\xc3\xa9"));
+        assert!(!plain(b"a\x00b"));
     }
 
     #[test]

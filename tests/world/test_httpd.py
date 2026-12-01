@@ -109,5 +109,11 @@ def test_read_request_marks_a_malformed_request_line() -> None:
     assert raw.header_lines == [("X", "y")]
 
 
+def test_a_header_line_is_one_header_whatever_bytes_it_holds() -> None:
+    # 0x85 is a line break to str.splitlines; on the wire it is only a byte in a value.
+    raw = read_request(io.BytesIO(b"GET / HTTP/1.1\r\nAuthorization: x\x85X-Moved: y\r\n\r\n"))
+    assert raw.header_lines == [("Authorization", "x\x85X-Moved: y")]
+
+
 def test_missing_scenario_reads_as_an_empty_episode(tmp_path: Path) -> None:
     assert ScenarioFile(tmp_path / "absent.json").read().episode == ""

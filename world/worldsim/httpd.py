@@ -65,7 +65,9 @@ def read_request(stream: io.BufferedIOBase) -> RawRequest:
             break
         lines.append(line)
     head = b"".join(lines).decode("latin-1")
-    request_line, *header_text = head.splitlines()
+    # One field per line as read. str.splitlines would also break a line at bytes such as 0x85,
+    # turning one header into two.
+    request_line, *header_text = [line.decode("latin-1").rstrip("\r\n") for line in lines] or [""]
     parts = request_line.split(" ")
     header_lines = [
         (name.strip(), value.strip())

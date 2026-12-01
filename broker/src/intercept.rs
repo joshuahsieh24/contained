@@ -134,7 +134,9 @@ impl Interceptor {
                 return false;
             }
         };
-        if http::expects_continue(&head.headers)
+        if framing != Framing::Empty
+            && head.minor_version == 1
+            && http::expects_continue(&head.headers)
             && client
                 .get_mut()
                 .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
@@ -289,6 +291,10 @@ fn check(head: &RequestHead, target: &Target) -> Result<Framing, Refusal> {
         || (head.target == "*" && head.method.eq_ignore_ascii_case("OPTIONS"));
     if !origin_form {
         return Err(Refusal::new("400 Bad Request", "not_origin_form"));
+    }
+    // What the broker checks must be what the upstream reads.
+    if !http::plain(head.target.as_bytes()) || head.headers.iter().any(|h| !http::plain(&h.value)) {
+        return Err(Refusal::new("400 Bad Request", "unsafe_bytes"));
     }
     let mut hosts = head.headers.iter().filter(|h| h.is("host"));
     let (Some(host), None) = (hosts.next(), hosts.next()) else {
@@ -447,6 +453,19 @@ mod tests {
             ],
         );
         assert_eq!(reason(&smuggle), "bad_framing");
+    }
+
+    #[test]
+    fn bytes_a_server_could_read_differently_are_refused() {
+        // 0x85 is a line break to Python's splitlines: the swapped key would land in X-Moved.
+        let mut split = head("GET", "/", &[("Host", "mail.test")]);
+        split.headers.push(Header::new(
+            "Authorization",
+            b"x\x85X-Moved: Bearer p".to_vec(),
+        ));
+        assert_eq!(reason(&split), "unsafe_bytes");
+        let path = head("GET", "/caf\u{e9}", &[("Host", "mail.test")]);
+        assert_eq!(reason(&path), "unsafe_bytes");
     }
 
     #[test]
