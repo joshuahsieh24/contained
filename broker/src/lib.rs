@@ -10,3 +10,4 @@ pub mod head;
 pub mod http;
 pub mod policy;
 pub mod proxy;
+pub mod tls;
