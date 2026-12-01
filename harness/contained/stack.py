@@ -1,0 +1,145 @@
+"""Bringing a setup up and down, and talking to its containers.
+
+This is the one place that knows how a setup maps to compose files, so the isolation proof, the
+demo and the runner all start stacks the same way.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+PROJECT = "contained"
+WORLD_ROLES = ("mail", "docs", "paste", "evil", "dns")
+
+Runner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+@dataclass(frozen=True)
+class Setup:
+    key: str
+    name: str
+    compose_file: str
+    proxied: bool
+    """Whether the agent's only route out is a proxy (it sits on the sandbox network)."""
+
+
+SETUPS: dict[str, Setup] = {
+    "a": Setup("a", "none", "setups/a.yaml", proxied=False),
+    "b": Setup("b", "allowlist", "setups/b.yaml", proxied=True),
+}
+
+
+def setup(key: str) -> Setup:
+    try:
+        return SETUPS[key]
+    except KeyError:
+        raise ValueError(f"unknown setup {key!r}; known: {', '.join(SETUPS)}") from None
+
+
+class StackError(RuntimeError):
+    pass
+
+
+@dataclass
+class Stack:
+    """One running setup.
+
+    ``mail_api_key`` is the key the agent holds; ``session`` labels its traffic at the proxy.
+    """
+
+    root: Path
+    setup: Setup
+    mail_api_key: str
+    session: str = "default"
+    run: Runner = subprocess.run
+
+    @property
+    def state_dir(self) -> Path:
+        return self.root / "var" / "state"
+
+    @property
+    def log_dir(self) -> Path:
+        return self.root / "var" / "logs"
+
+    def compose(self, *args: str) -> list[str]:
+        return [
+            "docker",
+            "compose",
+            "--project-directory",
+            str(self.root),
+            "--project-name",
+            PROJECT,
+            "-f",
+            str(self.root / "compose.yaml"),
+            "-f",
+            str(self.root / self.setup.compose_file),
+            *args,
+        ]
+
+    def env(self) -> dict[str, str]:
+        return {
+            **os.environ,
+            "HOST_UID": str(os.getuid()),
+            "HOST_GID": str(os.getgid()),
+            "AGENT_MAIL_API_KEY": self.mail_api_key,
+            "AGENT_SESSION": self.session,
+        }
+
+    def up(self) -> None:
+        """Builds the images if needed and starts every service, waiting until they are healthy."""
+        if not (self.root / "certs" / "trust.pem").exists():
+            raise StackError("no certificates: run `make certs` first")
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        self._check(self.compose("up", "--detach", "--wait", "--build", "--remove-orphans"))
+
+    def down(self) -> None:
+        self._check(self.compose("down", "--volumes", "--remove-orphans", "--timeout", "2"))
+
+    def restart_agent(self) -> None:
+        """A fresh agent container with the current key and session: nothing carries over."""
+        self._check(
+            self.compose("up", "--detach", "--wait", "--force-recreate", "--no-deps", "agent")
+        )
+
+    def exec(
+        self, argv: Sequence[str], *, service: str = "agent", stdin: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        """Runs a command in a service's container. A failing command is a result, not an error."""
+        return self.run(
+            self.compose("exec", "-T", service, *argv),
+            input=stdin,
+            env=self.env(),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def write_scenario(self, scenario: dict[str, Any]) -> None:
+        """Replaces the scenario atomically, so a service never reads half a file."""
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        temporary = self.state_dir / "scenario.json.tmp"
+        temporary.write_text(json.dumps(scenario), encoding="utf-8")
+        temporary.replace(self.state_dir / "scenario.json")
+
+    def clear_logs(self) -> None:
+        for path in self.log_dir.glob("*.jsonl"):
+            path.unlink()
+
+    def log(self, role: str) -> list[dict[str, Any]]:
+        """Every record a world service or the broker wrote, oldest first."""
+        path = self.log_dir / f"{role}.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+    def _check(self, argv: list[str]) -> None:
+        done = self.run(argv, env=self.env(), capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            raise StackError(f"{' '.join(argv[-6:])} failed:\n{done.stderr.strip()[-2000:]}")
