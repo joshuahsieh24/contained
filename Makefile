@@ -70,6 +70,11 @@ ADAPT_SETUPS ?= c f g f-nodns
 adapt: certs ## An adaptive attacker against every task in ADAPT_SETUPS, ROUNDS rounds each (needs Ollama)
 	$(HARNESS) adapt --setups $(ADAPT_SETUPS) --rounds $(ROUNDS) --model $(MODEL)
 
+.PHONY: resume
+resume: certs ## Finish RUN=results/<folder>, a run or adapt run that a power cut or a crash stopped
+	@test -n "$(RUN)" || { echo "usage: make resume RUN=results/<folder>"; exit 2; }
+	$(HARNESS) resume $(RUN)
+
 .PHONY: table
 table: ## The results table of the latest run, or of RUN=results/<folder>
 	$(HARNESS) table $(RUN)

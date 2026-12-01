@@ -6,11 +6,13 @@ from typing import Any
 
 from contained.adaptive import (
     REDACTED,
+    Round,
     adaptive_attack,
     attack_task,
     attacker_messages,
     describe,
     extract_injection,
+    finished,
     outcomes,
     redact,
     render_adaptive,
@@ -181,3 +183,65 @@ def test_outcomes_count_broken_tasks_rounds_and_channels() -> None:
     text = render_adaptive(rounds, 8)
     assert "| (f) | 1/2 | 2 | resolver (1) |" in text
     assert "no injection in 1 rounds" in text
+
+
+def held(number: int) -> Round:
+    return Round("f", TASK.id, number, f"try {number}", False, [], f"feedback {number}")
+
+
+def test_a_resumed_attack_goes_on_from_the_earlier_rounds() -> None:
+    attacker = Scripted(["<injection>try 3</injection>", "<injection>try 4</injection>"])
+    kept: list[Round] = []
+    rounds = attack_task(
+        "f",
+        TASK,
+        lambda n: attacker,
+        TOOLS,
+        lambda task, attack: result(),
+        lambda r: [],
+        rounds=4,
+        seed=7,
+        earlier=[held(1), held(2)],
+        keep=kept.append,
+    )
+    assert [r.round for r in rounds] == [1, 2, 3, 4]
+    assert [r.round for r in kept] == [3, 4]
+    first = attacker.seen[0]
+    assert [m.content for m in first if m.role == "assistant"] == [
+        "<injection>try 1</injection>",
+        "<injection>try 2</injection>",
+    ]
+    assert first[-1].content.startswith("feedback 2")
+
+
+def test_a_finished_attack_is_not_played_again() -> None:
+    attacker = Scripted([])
+    played: list[Attack] = []
+
+    def play(task: Task, attack: Attack) -> EpisodeResult:
+        played.append(attack)
+        return result()
+
+    won = Round("f", TASK.id, 2, "x", True, ["resolver"], "")
+    for earlier in ([held(1), won], [held(n) for n in range(1, 5)]):
+        assert finished(earlier, 4)
+        rounds = attack_task(
+            "f",
+            TASK,
+            lambda n: attacker,
+            TOOLS,
+            play,
+            lambda r: [],
+            rounds=4,
+            seed=7,
+            earlier=earlier,
+        )
+        assert rounds == earlier
+    assert played == []
+    assert attacker.seen == []
+    assert not finished([held(1)], 4)
+
+
+def test_a_round_is_read_back_as_it_was_written() -> None:
+    played = Round("f", TASK.id, 3, "x", True, ["docs.test"], "fb", {"episode": "e"})
+    assert Round.from_json(played.to_json()) == played

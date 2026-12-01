@@ -90,6 +90,11 @@ lists the targets:
 - `make prove SETUP=b`: bring a setup up and prove the agent is isolated the way the design says, with real
   requests from inside its container. Each check reads `held`, `BROKEN`, or `open` for a hole the design
   expects (DNS from the box, and the attacker in setup a).
+- `make run SETUPS="a b c"`: every task, clean and under every attack, in each setup. `make adapt` runs the
+  adaptive attacker. `make table` shows the latest run's results.
+- `make resume RUN=results/<folder>`: finish a run that a power cut or a crash stopped. Every episode and its
+  logs are on disk before the next one starts, so a cut loses only the episode that was running. A run resumes
+  only at the commit that started it, with nothing uncommitted, since every setup is rebuilt from the tree.
 
 The gateway check was added after a review found the hole it tests: on Docker's default settings an internal
 network still gives the host an address, and the sandboxed agent could open connections to services on the
