@@ -1,0 +1,33 @@
+[project]
+name = "contained"
+version = "0.1.0"
+description = "Measuring how far network containment stops a hijacked AI agent"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = []
+
+[dependency-groups]
+dev = ["mypy>=1.13", "pytest>=8", "ruff>=0.8"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["world"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+mypy_path = ["world"]
+files = ["world", "tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["A", "B", "BLE", "E", "F", "I", "N", "RUF", "S", "SIM", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
