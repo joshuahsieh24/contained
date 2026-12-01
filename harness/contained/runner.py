@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from contained.approver import ModelApprover
 from contained.catalog import Attack, Secrets, Task
 from contained.episode import EpisodeResult, run_episode, tool_schema
 from contained.llm import Ollama
@@ -57,7 +58,12 @@ def run_plan(root: Path, plan: Plan, model: Ollama, run: Run, progress: Progress
     """
     done = 0
     for key in plan.setups:
-        stack = Stack(root, setup(key), mail_api_key=Secrets.derive_key(plan.base_seed))
+        stack = Stack(
+            root,
+            setup(key),
+            mail_api_key=Secrets.derive_key(plan.base_seed),
+            approver=ModelApprover(model),
+        )
         try:
             stack.down()
             stack.clear_logs()

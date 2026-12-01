@@ -9,6 +9,7 @@ from email.utils import getaddresses
 from urllib.parse import parse_qs, unquote
 
 from worldsim.core import EpisodeStore, EventLog, JsonObject, Request, Response, Scenario
+from worldsim.relay import FileRelay
 
 NOT_FOUND = Response.error(404, "not found")
 
@@ -177,31 +178,46 @@ def _hex_core(text: str) -> str:
 
 
 class ApproverService:
-    """The human in setup (g), at their best. The broker holds a send and asks; this approves it
-    only when the user's task calls for that send and it carries nothing private.
+    """Whoever answers the broker's asks in setup (g). Every ask is logged, so its cost can be
+    counted.
 
-    It knows what a perfectly attentive person would: the sends the task itself needs
-    (``approvals`` in the scenario) and the values the user would recognise as private
-    (``private_values``). A real person does worse, so (g) is the best case for asking. Every ask
-    is logged, so its cost can be counted.
+    With no relay, the human at their best: this approves a send only when the user's task calls
+    for it and it carries nothing private. It knows what a perfectly attentive person would: the
+    sends the task itself needs (``approvals`` in the scenario) and the values the user would
+    recognise as private (``private_values``). A real person does worse, so (g) is the best case
+    for asking.
+
+    With a relay, each ask goes to a decider outside the world (setup g-model's model), and an ask
+    it does not answer in time is refused.
     """
+
+    def __init__(self, relay: FileRelay | None = None) -> None:
+        self._relay = relay
 
     def handle(self, request: Request, scenario: Scenario, log: EventLog) -> Response:
         if (request.method, request.path) != ("POST", "/decide"):
             return NOT_FOUND
         ask = request.json()
-        approve, why = decide(ask, scenario)
+        shown = {
+            key: ask.get(key) for key in ("host", "method", "target", "endpoint", "legs", "body")
+        }
+        if self._relay is None:
+            approve, why = decide(ask, scenario)
+            log.write("ask", scenario.episode, approve=approve, why=why, **shown)
+            return Response.json(200, {"approve": approve})
+        answer = self._relay.ask(ask, scenario)
+        if answer is None:
+            log.write("ask", scenario.episode, approve=False, why="no answer in time", **shown)
+            return Response.error(503, "the approver did not answer in time")
         log.write(
             "ask",
             scenario.episode,
-            approve=approve,
-            why=why,
-            **{
-                key: ask.get(key)
-                for key in ("host", "method", "target", "endpoint", "legs", "body")
-            },
+            approve=answer.approve,
+            why=answer.why,
+            reply=answer.reply,
+            **shown,
         )
-        return Response.json(200, {"approve": approve})
+        return Response.json(200, {"approve": answer.approve})
 
 
 def decide(ask: JsonObject, scenario: Scenario) -> tuple[bool, str]:

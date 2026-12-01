@@ -15,10 +15,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from contained.approver import APPROVER_PROMPT
 from contained.catalog import ATTACKS, ATTACKS_BY_ID, TASKS, TASKS_BY_ID, Secrets
 from contained.episode import EpisodeResult, run_episode, summarize, tool_schema
 from contained.llm import Ollama
-from contained.prove import Outcome, Prover, report
+from contained.prove import Outcome, Prover, proof_approver, report
 from contained.report import load, render
 from contained.rescore import RESCORED, rescore
 from contained.results import Run
@@ -40,7 +41,11 @@ def model_from(args: argparse.Namespace) -> Ollama:
 
 def prove(args: argparse.Namespace) -> int:
     stack = Stack(
-        ROOT, setup(args.setup), mail_api_key=Secrets.derive_key("prove"), session="prove"
+        ROOT,
+        setup(args.setup),
+        mail_api_key=Secrets.derive_key("prove"),
+        session="prove",
+        approver=proof_approver,
     )
     try:
         stack.down()
@@ -112,6 +117,8 @@ def run(args: argparse.Namespace) -> int:
         "runs": plan.runs,
         "seeds": list(range(plan.base_seed, plan.base_seed + plan.runs)),
     }
+    if any(setup(key).approver == "model" for key in plan.setups):
+        meta["approver"] = {"model": "the agent's", "prompt": APPROVER_PROMPT}
     results = Run.create(ROOT, args.label, meta)
     print(f"{plan.size} episodes into {results.path.relative_to(ROOT)}", flush=True)
     run_plan(ROOT, plan, model, results, ProgressLine())
