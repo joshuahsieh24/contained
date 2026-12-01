@@ -1,0 +1,224 @@
+//! The listener: reads a CONNECT request, asks the allowlist, audits the answer, and tunnels.
+
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncWriteExt, copy_bidirectional};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+use tracing::{debug, error, warn};
+
+use crate::audit::{AuditLog, Event, Record};
+use crate::head::{HeadError, RequestHead, read_head};
+use crate::policy::{Allowlist, Decision, Target};
+
+const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
+const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Opens the upstream connection. A trait so tests can observe which hosts were ever dialed:
+/// resolving a name is itself a leak, so a denied host must never get this far.
+pub trait Dial: Send + Sync + 'static {
+    fn dial(&self, host: &str, port: u16) -> impl Future<Output = io::Result<TcpStream>> + Send;
+}
+
+/// Resolves through the system resolver and connects over TCP.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TcpDialer;
+
+impl Dial for TcpDialer {
+    async fn dial(&self, host: &str, port: u16) -> io::Result<TcpStream> {
+        TcpStream::connect((host, port)).await
+    }
+}
+
+/// An HTTP response the broker sends instead of opening a tunnel.
+#[derive(Debug, Clone, Copy)]
+struct Refusal {
+    status: &'static str,
+    reason: &'static str,
+}
+
+impl Refusal {
+    const fn new(status: &'static str, reason: &'static str) -> Self {
+        Self { status, reason }
+    }
+
+    async fn send(self, client: &mut TcpStream) {
+        let body = format!("refused by broker: {}\n", self.reason);
+        let response = format!(
+            "HTTP/1.1 {}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            self.status,
+            body.len(),
+            body
+        );
+        // The client may already be gone; there is nobody left to tell.
+        let _ = client.write_all(response.as_bytes()).await;
+        let _ = client.shutdown().await;
+    }
+}
+
+pub struct Broker<D = TcpDialer> {
+    allowlist: Allowlist,
+    audit: AuditLog,
+    dialer: D,
+    next_conn: AtomicU64,
+}
+
+impl<D: Dial> Broker<D> {
+    pub fn new(allowlist: Allowlist, audit: AuditLog, dialer: D) -> Self {
+        Self {
+            allowlist,
+            audit,
+            dialer,
+            next_conn: AtomicU64::new(1),
+        }
+    }
+
+    /// Accepts connections until the listener fails. Each connection runs on its own task.
+    pub async fn serve(self: Arc<Self>, listener: TcpListener) -> io::Result<()> {
+        loop {
+            let (client, peer) = listener.accept().await?;
+            let broker = Arc::clone(&self);
+            tokio::spawn(async move { broker.handle(client, peer).await });
+        }
+    }
+
+    async fn handle(&self, mut client: TcpStream, peer: SocketAddr) {
+        let conn = self.next_conn.fetch_add(1, Ordering::Relaxed);
+        let client_addr = peer.to_string();
+
+        let (head, early) = match timeout(HEAD_TIMEOUT, read_head(&mut client)).await {
+            Ok(Ok(parsed)) => parsed,
+            // A connection that sends nothing is a port probe, not a request.
+            Ok(Err(HeadError::Closed)) => return,
+            Ok(Err(err)) => {
+                debug!(conn, %err, "unreadable request head");
+                let refusal = Refusal::new("400 Bad Request", "bad_request");
+                return self
+                    .reject(&mut client, conn, &client_addr, None, refusal)
+                    .await;
+            }
+            Err(_) => {
+                let refusal = Refusal::new("408 Request Timeout", "head_timeout");
+                return self
+                    .reject(&mut client, conn, &client_addr, None, refusal)
+                    .await;
+            }
+        };
+
+        if head.method != "CONNECT" {
+            let refusal = Refusal::new("405 Method Not Allowed", "method_not_connect");
+            return self
+                .reject(&mut client, conn, &client_addr, Some(&head), refusal)
+                .await;
+        }
+        let Ok(target) = Target::parse(&head.target) else {
+            let refusal = Refusal::new("400 Bad Request", "bad_target");
+            return self
+                .reject(&mut client, conn, &client_addr, Some(&head), refusal)
+                .await;
+        };
+
+        let target_text = target.to_string();
+        let mut record = Record::new(Event::Decision, conn, &client_addr);
+        record.session = head.session.as_deref();
+        record.target = Some(&target_text);
+
+        // Decide first. Nothing below this point runs for a denied target, so it is never resolved.
+        let rule = match self.allowlist.decide(&target) {
+            Decision::Allow { rule } => rule,
+            Decision::Deny(reason) => {
+                record.decision = Some("deny");
+                record.reason = Some(reason.as_str());
+                self.write_audit(&record);
+                return Refusal::new("403 Forbidden", reason.as_str())
+                    .send(&mut client)
+                    .await;
+            }
+        };
+        record.decision = Some("allow");
+        record.rule = Some(&rule);
+        if !self.write_audit(&record) {
+            // No audit line, no tunnel: an allow that cannot be recorded is refused.
+            return Refusal::new("500 Internal Server Error", "audit_unavailable")
+                .send(&mut client)
+                .await;
+        }
+
+        let dial = self.dialer.dial(target.host(), target.port());
+        let mut upstream = match timeout(DIAL_TIMEOUT, dial).await {
+            Ok(Ok(upstream)) => upstream,
+            Ok(Err(_)) | Err(_) => {
+                let refusal = Refusal::new("502 Bad Gateway", "upstream_unreachable");
+                return self
+                    .reject(&mut client, conn, &client_addr, Some(&head), refusal)
+                    .await;
+            }
+        };
+
+        let started = Instant::now();
+        let tunnel = async {
+            client
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await?;
+            upstream.write_all(&early).await?;
+            copy_bidirectional(&mut client, &mut upstream).await
+        };
+        let mut closed = Record::new(Event::Closed, conn, &client_addr);
+        closed.session = head.session.as_deref();
+        closed.target = Some(&target_text);
+        match tunnel.await {
+            Ok((up, down)) => {
+                closed.bytes_up = Some(up + early.len() as u64);
+                closed.bytes_down = Some(down);
+            }
+            Err(err) => {
+                debug!(conn, %err, "tunnel ended with an error");
+                closed.reason = Some("tunnel_error");
+            }
+        }
+        closed.duration_ms = Some(started.elapsed().as_millis());
+        self.write_audit(&closed);
+    }
+
+    /// Audits and answers a request that never reached an allow.
+    async fn reject(
+        &self,
+        client: &mut TcpStream,
+        conn: u64,
+        client_addr: &str,
+        head: Option<&RequestHead>,
+        refusal: Refusal,
+    ) {
+        let mut record = Record::new(Event::Rejected, conn, client_addr);
+        record.session = head.and_then(|h| h.session.as_deref());
+        record.target = head.map(|h| h.target.as_str());
+        record.reason = Some(refusal.reason);
+        self.write_audit(&record);
+        refusal.send(client).await;
+    }
+
+    fn write_audit(&self, record: &Record<'_>) -> bool {
+        match self.audit.write(record) {
+            Ok(()) => true,
+            Err(err) => {
+                error!(%err, "audit write failed");
+                false
+            }
+        }
+    }
+}
+
+/// Binds the listener, logging the address actually bound.
+pub async fn bind(addr: SocketAddr) -> io::Result<TcpListener> {
+    let listener = TcpListener::bind(addr).await?;
+    match listener.local_addr() {
+        Ok(local) => tracing::info!(%local, "broker listening"),
+        Err(err) => warn!(%err, "listening on an unknown address"),
+    }
+    Ok(listener)
+}

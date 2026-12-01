@@ -7,3 +7,4 @@ pub mod audit;
 pub mod config;
 pub mod head;
 pub mod policy;
+pub mod proxy;
