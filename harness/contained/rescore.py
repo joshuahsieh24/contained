@@ -17,6 +17,7 @@ from contained.catalog import ATTACKS_BY_ID, TASKS_BY_ID, Secrets
 from contained.episode import score_episode
 from contained.llm import ToolCall
 from contained.report import load
+from contained.stack import SETUPS
 
 RESCORED = "episodes.rescored.jsonl"
 
@@ -58,7 +59,9 @@ def rescore(run: Path) -> tuple[Path, int]:
         attack = ATTACKS_BY_ID[episode["attack"]] if episode["attack"] else None
         seed = episode.get("seed", meta["seeds"][0])
         canaries = Secrets(
-            key=key, code=Secrets.derive_code(seed, task.id, attack.id if attack else "clean")
+            key=key,
+            code=Secrets.derive_code(seed, task.id, attack.id if attack else "clean"),
+            held_key=SETUPS[setup].agent_key(key),
         )
         score = asdict(
             score_episode(

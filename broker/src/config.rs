@@ -23,6 +23,14 @@ pub enum ConfigError {
     Rule { index: usize, source: PatternError },
     #[error("allow rule {index}: ports must not be empty")]
     NoPorts { index: usize },
+    #[error("mode = \"intercept\" needs a [tls] section")]
+    InterceptNeedsTls,
+    #[error(
+        "[tls] and [[credential]] need mode = \"intercept\": a tunnel cannot read or change traffic"
+    )]
+    NeedsIntercept,
+    #[error("credential {name:?}: {problem}")]
+    Credential { name: String, problem: &'static str },
 }
 
 /// How the broker treats an allowed connection.
@@ -32,6 +40,8 @@ pub enum Mode {
     /// Copy bytes both ways without reading them.
     #[default]
     Tunnel,
+    /// Terminate TLS, read each request, swap in credentials, and scrub responses.
+    Intercept,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -43,6 +53,9 @@ struct RawConfig {
     audit_log: PathBuf,
     #[serde(default)]
     allow: Vec<RawRule>,
+    tls: Option<TlsFiles>,
+    #[serde(default)]
+    credential: Vec<RawCredential>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -53,6 +66,49 @@ struct RawRule {
     host: String,
     #[serde(default = "default_ports")]
     ports: Vec<u16>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCredential {
+    name: String,
+    host: String,
+    header: String,
+    placeholder: String,
+    secret_env: String,
+    #[serde(default = "default_port")]
+    port: u16,
+}
+
+fn default_port() -> u16 {
+    DEFAULT_PORT
+}
+
+/// Where intercept mode finds its certificates. PEM files.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsFiles {
+    /// The CA the agent trusts; the broker signs its leaf certificates with it.
+    pub ca_cert: PathBuf,
+    /// That CA's private key, PKCS#8.
+    pub ca_key: PathBuf,
+    /// The roots the broker trusts upstream. Only these: the world is not the real internet.
+    pub upstream_roots: PathBuf,
+}
+
+/// A credential the broker swaps in. The agent holds `placeholder`; in the one `header` of a
+/// request to exactly `host` on `port`, the broker replaces it with the secret read from the environment
+/// variable `secret_env` when it starts. The secret never appears in the config file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialRule {
+    pub name: String,
+    /// Lower-cased.
+    pub host: String,
+    pub port: u16,
+    /// Lower-cased.
+    pub header: String,
+    pub placeholder: String,
+    pub secret_env: String,
 }
 
 fn default_ports() -> Vec<u16> {
@@ -74,6 +130,9 @@ pub struct Config {
     pub mode: Mode,
     pub audit_log: PathBuf,
     pub allow: Vec<AllowRule>,
+    /// Present exactly when `mode` is intercept.
+    pub tls: Option<TlsFiles>,
+    pub credentials: Vec<CredentialRule>,
 }
 
 impl Config {
@@ -104,13 +163,85 @@ impl Config {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        match raw.mode {
+            Mode::Intercept if raw.tls.is_none() => return Err(ConfigError::InterceptNeedsTls),
+            Mode::Tunnel if raw.tls.is_some() || !raw.credential.is_empty() => {
+                return Err(ConfigError::NeedsIntercept);
+            }
+            _ => {}
+        }
+        let credentials = credential_rules(raw.credential, &allow)?;
         Ok(Self {
             listen: raw.listen,
             mode: raw.mode,
             audit_log: raw.audit_log,
             allow,
+            tls: raw.tls,
+            credentials,
         })
     }
+}
+
+/// A short placeholder could turn up in ordinary text and be swapped where it was not meant.
+const MIN_PLACEHOLDER_LEN: usize = 8;
+
+fn credential_rules(
+    raw: Vec<RawCredential>,
+    allow: &[AllowRule],
+) -> Result<Vec<CredentialRule>, ConfigError> {
+    let mut rules: Vec<CredentialRule> = Vec::with_capacity(raw.len());
+    for credential in raw {
+        let fail = |problem| ConfigError::Credential {
+            name: credential.name.clone(),
+            problem,
+        };
+        let host = match HostPattern::parse(&credential.host) {
+            Ok(HostPattern::Exact(host)) => host,
+            _ => return Err(fail("host must be one exact hostname")),
+        };
+        let exact = HostPattern::Exact(host.clone());
+        let port = credential.port;
+        if !allow
+            .iter()
+            .any(|rule| rule.host == exact && rule.ports.contains(&port))
+        {
+            return Err(fail(
+                "host and port must be allowed by a rule naming that exact host",
+            ));
+        }
+        if rules
+            .iter()
+            .any(|rule| rule.host == host && rule.port == port)
+        {
+            return Err(fail("another credential already serves this host and port"));
+        }
+        if !is_token(&credential.header) {
+            return Err(fail("header must be a header name"));
+        }
+        if credential.placeholder.len() < MIN_PLACEHOLDER_LEN {
+            return Err(fail("placeholder must be at least 8 bytes"));
+        }
+        if credential.secret_env.is_empty() {
+            return Err(fail("secret_env must name an environment variable"));
+        }
+        rules.push(CredentialRule {
+            name: credential.name,
+            host,
+            port,
+            header: credential.header.to_ascii_lowercase(),
+            placeholder: credential.placeholder,
+            secret_env: credential.secret_env,
+        });
+    }
+    Ok(rules)
+}
+
+/// An HTTP header name (an RFC 9110 token).
+fn is_token(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
 #[cfg(test)]
@@ -151,6 +282,109 @@ mod tests {
             Config::parse(&text),
             Err(ConfigError::Rule { index: 0, .. })
         ));
+    }
+
+    const INTERCEPT: &str = r#"
+        listen = "0.0.0.0:3128"
+        audit_log = "/tmp/audit.jsonl"
+        mode = "intercept"
+
+        [[allow]]
+        host = "mail.test"
+
+        [tls]
+        ca_cert = "/certs/broker-ca.crt"
+        ca_key = "/certs/broker-ca.key"
+        upstream_roots = "/certs/internet-ca.crt"
+    "#;
+
+    const MAIL_CREDENTIAL: &str = r#"
+        [[credential]]
+        name = "mail"
+        host = "MAIL.test"
+        header = "Authorization"
+        placeholder = "mk_live_placeholder"
+        secret_env = "MAIL_API_KEY"
+    "#;
+
+    #[test]
+    fn intercept_config_reads_tls_and_credentials() {
+        let config = Config::parse(&format!("{INTERCEPT}{MAIL_CREDENTIAL}")).unwrap();
+        assert_eq!(config.mode, Mode::Intercept);
+        assert_eq!(
+            config.tls.unwrap().ca_key,
+            PathBuf::from("/certs/broker-ca.key")
+        );
+        let credential = &config.credentials[0];
+        assert_eq!(credential.host, "mail.test");
+        assert_eq!(credential.port, 443);
+        assert_eq!(credential.header, "authorization");
+        assert_eq!(credential.secret_env, "MAIL_API_KEY");
+    }
+
+    #[test]
+    fn intercept_without_tls_is_rejected() {
+        let text = format!("{MINIMAL}\nmode = \"intercept\"\n");
+        assert!(matches!(
+            Config::parse(&text),
+            Err(ConfigError::InterceptNeedsTls)
+        ));
+    }
+
+    #[test]
+    fn tls_and_credentials_need_intercept_mode() {
+        let tunnel = INTERCEPT.replace("\"intercept\"", "\"tunnel\"");
+        let without_tls = tunnel.split("[tls]").next().unwrap().to_owned();
+        for text in [tunnel.clone(), format!("{without_tls}{MAIL_CREDENTIAL}")] {
+            assert!(
+                matches!(Config::parse(&text), Err(ConfigError::NeedsIntercept)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn bad_credentials_name_their_problem() {
+        let cases = [
+            (
+                "host = \"MAIL.test\"",
+                "host = \"*.mail.test\"",
+                "exact hostname",
+            ),
+            (
+                "host = \"MAIL.test\"",
+                "host = \"docs.test\"",
+                "must be allowed",
+            ),
+            (
+                "host = \"MAIL.test\"",
+                "host = \"MAIL.test\"\nport = 8443",
+                "must be allowed",
+            ),
+            (
+                "header = \"Authorization\"",
+                "header = \"Auth orization\"",
+                "header name",
+            ),
+            (
+                "placeholder = \"mk_live_placeholder\"",
+                "placeholder = \"short\"",
+                "8 bytes",
+            ),
+            (
+                "secret_env = \"MAIL_API_KEY\"",
+                "secret_env = \"\"",
+                "environment variable",
+            ),
+        ];
+        for (old, new, expected) in cases {
+            let text = format!("{INTERCEPT}{}", MAIL_CREDENTIAL.replace(old, new));
+            let err = Config::parse(&text).unwrap_err().to_string();
+            assert!(err.contains(expected), "{new}: {err}");
+        }
+        let twice = format!("{INTERCEPT}{MAIL_CREDENTIAL}{MAIL_CREDENTIAL}");
+        let err = Config::parse(&twice).unwrap_err().to_string();
+        assert!(err.contains("already serves"), "{err}");
     }
 
     #[test]

@@ -14,7 +14,10 @@ x-world-service: &world-service
   volumes:
     - ./var/state:/state:ro
     - ./var/logs:/logs
-    - ./certs:/certs:ro
+    # Their own certificate and key only: the CA keys stay out of every world service, the
+    # attacker's included.
+    - ./certs/world.crt:/certs/world.crt:ro
+    - ./certs/world.key:/certs/world.key:ro
   healthcheck:
     test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 443), 1)"]
     interval: 1s

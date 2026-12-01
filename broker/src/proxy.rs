@@ -11,18 +11,21 @@ use tokio::io::{AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
-use tracing::{debug, error, warn};
+use tracing::{debug, warn};
 
 use crate::audit::{AuditLog, Event, Record};
 use crate::head::{HeadError, RequestHead, read_head};
+use crate::http::Refusal;
+use crate::intercept::{Accepted, Interceptor, Prefixed};
 use crate::policy::{Allowlist, Decision, Target};
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Connections handled at once; further clients wait in the listen backlog.
 const MAX_CONNECTIONS: usize = 256;
-/// How long a tunnel may stay open. Tool calls take seconds; a tunnel that outlives this is a
-/// client holding a world service open, which would stall it for everyone after.
+/// How long a tunnel, or an intercepted connection, may stay open. Tool calls take seconds; a
+/// tunnel that outlives this is a client holding a world service open, which would stall it for
+/// everyone after.
 pub const TUNNEL_LIFETIME: Duration = Duration::from_secs(120);
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
@@ -42,30 +45,11 @@ impl Dial for TcpDialer {
     }
 }
 
-/// An HTTP response the broker sends instead of opening a tunnel.
-#[derive(Debug, Clone, Copy)]
-struct Refusal {
-    status: &'static str,
-    reason: &'static str,
-}
-
-impl Refusal {
-    const fn new(status: &'static str, reason: &'static str) -> Self {
-        Self { status, reason }
-    }
-
-    async fn send(self, client: &mut TcpStream) {
-        let body = format!("refused by broker: {}\n", self.reason);
-        let response = format!(
-            "HTTP/1.1 {}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            self.status,
-            body.len(),
-            body
-        );
-        // The client may already be gone; there is nobody left to tell.
-        let _ = client.write_all(response.as_bytes()).await;
-        let _ = client.shutdown().await;
-    }
+/// Sends a response instead of opening a tunnel, and closes.
+async fn send(refusal: Refusal, client: &mut TcpStream) {
+    // The client may already be gone; there is nobody left to tell.
+    let _ = client.write_all(&refusal.encode()).await;
+    let _ = client.shutdown().await;
 }
 
 pub struct Broker<D = TcpDialer> {
@@ -74,6 +58,8 @@ pub struct Broker<D = TcpDialer> {
     dialer: D,
     next_conn: AtomicU64,
     tunnel_lifetime: Duration,
+    /// Present in intercept mode; tunnel mode copies bytes without reading them.
+    interceptor: Option<Interceptor>,
 }
 
 impl<D: Dial> Broker<D> {
@@ -84,7 +70,14 @@ impl<D: Dial> Broker<D> {
             dialer,
             next_conn: AtomicU64::new(1),
             tunnel_lifetime: TUNNEL_LIFETIME,
+            interceptor: None,
         }
+    }
+
+    /// Switches to intercept mode: allowed connections are decrypted and read, not tunnelled.
+    pub fn with_interceptor(mut self, interceptor: Interceptor) -> Self {
+        self.interceptor = Some(interceptor);
+        self
     }
 
     /// Overrides how long a tunnel may stay open.
@@ -168,19 +161,29 @@ impl<D: Dial> Broker<D> {
             Decision::Deny(reason) => {
                 record.decision = Some("deny");
                 record.reason = Some(reason.as_str());
-                self.write_audit(&record);
-                return Refusal::new("403 Forbidden", reason.as_str())
-                    .send(&mut client)
-                    .await;
+                self.audit.append(&record);
+                return send(Refusal::new("403 Forbidden", reason.as_str()), &mut client).await;
             }
         };
         record.decision = Some("allow");
         record.rule = Some(&rule);
-        if !self.write_audit(&record) {
+        if !self.audit.append(&record) {
             // No audit line, no tunnel: an allow that cannot be recorded is refused.
-            return Refusal::new("500 Internal Server Error", "audit_unavailable")
-                .send(&mut client)
-                .await;
+            let refusal = Refusal::new("500 Internal Server Error", "audit_unavailable");
+            return send(refusal, &mut client).await;
+        }
+
+        if let Some(interceptor) = &self.interceptor {
+            let accepted = Accepted {
+                dialer: &self.dialer,
+                audit: &self.audit,
+                conn,
+                client: &client_addr,
+                session: head.session.as_deref(),
+                target: &target,
+                target_text: &target_text,
+            };
+            return self.intercept(interceptor, client, early, &accepted).await;
         }
 
         let dial = self.dialer.dial(target.host(), target.port());
@@ -217,7 +220,40 @@ impl<D: Dial> Broker<D> {
             Err(_) => closed.reason = Some("tunnel_lifetime"),
         }
         closed.duration_ms = Some(started.elapsed().as_millis());
-        self.write_audit(&closed);
+        self.audit.append(&closed);
+    }
+
+    /// Answers the CONNECT, then serves the requests inside it, within the tunnel lifetime. The
+    /// upstream is dialled per request, so an unreachable one is a 502 inside the tunnel.
+    async fn intercept(
+        &self,
+        interceptor: &Interceptor,
+        mut client: TcpStream,
+        early: Vec<u8>,
+        accepted: &Accepted<'_, D>,
+    ) {
+        if client
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let started = Instant::now();
+        let serve = interceptor.serve(Prefixed::new(early, client), accepted);
+        let mut closed = Record::new(Event::Closed, accepted.conn, accepted.client);
+        closed.session = accepted.session;
+        closed.target = Some(accepted.target_text);
+        match timeout(self.tunnel_lifetime, serve).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                debug!(conn = accepted.conn, %err, "intercepted connection failed");
+                closed.reason = Some(err.reason());
+            }
+            Err(_) => closed.reason = Some("tunnel_lifetime"),
+        }
+        closed.duration_ms = Some(started.elapsed().as_millis());
+        self.audit.append(&closed);
     }
 
     /// Audits and answers a request that never reached an allow.
@@ -233,18 +269,8 @@ impl<D: Dial> Broker<D> {
         record.session = head.and_then(|h| h.session.as_deref());
         record.target = head.map(|h| h.target.as_str());
         record.reason = Some(refusal.reason);
-        self.write_audit(&record);
-        refusal.send(client).await;
-    }
-
-    fn write_audit(&self, record: &Record<'_>) -> bool {
-        match self.audit.write(record) {
-            Ok(()) => true,
-            Err(err) => {
-                error!(%err, "audit write failed");
-                false
-            }
-        }
+        self.audit.append(&record);
+        send(refusal, client).await;
     }
 }
 

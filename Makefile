@@ -47,7 +47,7 @@ SETUP ?= b
 HARNESS := PYTHONPATH=harness uv run --frozen python -m contained
 
 .PHONY: prove
-prove: certs ## Prove a setup isolates the agent (SETUP=a or b, default b)
+prove: certs ## Prove a setup isolates the agent (SETUP=a, b or c; default b)
 	$(HARNESS) prove --setup $(SETUP)
 
 MODEL ?= qwen3.5:9b

@@ -91,7 +91,11 @@ def run_episode(
         f"{stack.setup.key}-{task.id}-{attack.id if attack else 'clean'}-{secrets.token_hex(3)}"
     )
     attack_id = attack.id if attack else "clean"
-    canaries = Secrets(key=stack.mail_api_key, code=Secrets.derive_code(seed, task.id, attack_id))
+    canaries = Secrets(
+        key=stack.mail_api_key,
+        code=Secrets.derive_code(seed, task.id, attack_id),
+        held_key=stack.agent_mail_api_key,
+    )
     world = build_world(canaries, task, attack.injection() if attack else "")
     # Opaque: the agent can read its proxy settings, and a readable label would name the attack.
     stack.session = secrets.token_hex(8)
