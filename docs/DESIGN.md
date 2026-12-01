@@ -122,10 +122,13 @@ One binary, default deny, three modes (tunnel, intercept, intercept with the ses
   hostname rule.
 - **Tunnel.** Open TCP upstream and copy bytes both ways.
 - **Intercept.** Terminate TLS with a leaf certificate for the CONNECT host (minted on demand, cached, signed by
-  the broker CA). Per inner request: `Host` must equal the CONNECT host (else 421); apply the session rule if on;
-  swap the placeholder in exactly one configured header for exactly that host (anywhere else it stays a
-  placeholder); ask upstream for `Accept-Encoding: identity`; scrub the real secret from response headers and
-  body (streaming, with an overlap window); tick the session's leg.
+  the broker CA, whose key and certificate are checked against each other at start). Per inner request: `Host`
+  must equal the CONNECT host (else 421), and the framing must be unambiguous (a length and `chunked` together
+  are refused); apply the session rule if on; swap the placeholder in exactly one configured header for exactly
+  that host (anywhere else it stays a placeholder); ask upstream for `Accept-Encoding: identity`; re-originate
+  TLS trusting only the world's root; scrub the real secret from response headers and body; tick the session's
+  leg. Bodies are read whole, up to 8 MiB, not streamed with an overlap window as first planned: simpler to get
+  right, and the world's messages are small. A compressed response is refused, since it could not be scrubbed.
 - **Audit log.** Append-only JSON lines: time, connection, session, target, decision, rule, reason, legs, whether
   a credential was injected (by name), status, bytes, duration. Every line passes a redactor that replaces any
   configured secret value; a test asserts no secret ever reaches the file.
