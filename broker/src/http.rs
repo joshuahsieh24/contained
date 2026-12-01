@@ -1,6 +1,6 @@
 //! HTTP/1.1 messages inside an intercepted connection: reading them whole, and writing them out.
 //!
-//! Bodies are read whole, up to [`MAX_BODY_BYTES`], so the credential swap and the scrub see every
+//! Bodies are read whole, up to [`MAX_BODY_BYTES`] (1 MiB), so the credential swap and the scrub see every
 //! byte, and a chunked body is forwarded with a `Content-Length`. Streaming is out of scope: the
 //! world's messages are small, and a broker that buffers is easier to get right.
 
@@ -10,8 +10,9 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// A message head larger than this is refused.
 pub const MAX_HEAD_BYTES: usize = 64 * 1024;
-/// A message body larger than this is refused.
-pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+/// A message body larger than this is refused: the world's own limit. Each body is held a few
+/// times over while it is swapped, scrubbed and re-encoded, so this bounds the broker's memory.
+pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_HEADERS: usize = 100;
 const MAX_LINE_BYTES: usize = 4 * 1024;
 

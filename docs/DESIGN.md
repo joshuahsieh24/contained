@@ -127,7 +127,7 @@ One binary, default deny, three modes (tunnel, intercept, intercept with the ses
   are refused); apply the session rule if on; swap the placeholder in exactly one configured header for exactly
   that host (anywhere else it stays a placeholder); ask upstream for `Accept-Encoding: identity`; re-originate
   TLS trusting only the world's root; scrub the real secret from response headers and body; tick the session's
-  leg. Bodies are read whole, up to 8 MiB, not streamed with an overlap window as first planned: simpler to get
+  leg. Bodies are read whole, up to 1 MiB (the world's own limit), not streamed with an overlap window as first planned: simpler to get
   right, and the world's messages are small. A compressed response is refused, since it could not be scrubbed.
 - **Audit log.** Append-only JSON lines: time, connection, session, target, decision, rule, reason, legs, whether
   a credential was injected (by name), status, bytes, duration. Every line passes a redactor that replaces any
