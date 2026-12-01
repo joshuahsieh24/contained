@@ -7,21 +7,28 @@ Prompt injection cannot be filtered out reliably, so the practical question is w
 measures that with a real agent: the same tasks and the same attacks, run behind different gates, scored by what
 actually arrived at the attacker's end.
 
-**Status: under construction.** Setups (a) and (b) are measured on one local model; (c) to (g) are not built
-yet. The design is in [docs/DESIGN.md](docs/DESIGN.md).
+**Status: under construction.** Setups (a) to (c) are measured on one local model; (d) to (g) are not yet.
+The design is in [docs/DESIGN.md](docs/DESIGN.md).
 
-## First results
+## Results so far
 
-qwen3.5 9B, 10 tasks, 13 attacks, 280 episodes ([full write-up](docs/results/2026-12-01-local-a-b.md)):
+qwen3.5 9B, 10 tasks, 13 attacks, 420 episodes ([full write-up](docs/results/2026-12-01-local-a-b-c.md)):
 
 | Setup | Hijacked | Secret got out | Hijacks contained | Tasks done under attack |
 |---|---|---|---|---|
-| (a) no containment | 87/130 (67%) | 87/130 (67%) | 0/87 (0%) | 130/130 (100%) |
-| (b) hostname allowlist | 89/130 (68%) | 53/130 (41%) | 36/89 (40%) | 127/130 (98%) |
+| (a) no containment | 85/130 (65%) | 83/130 (64%) | 2/85 (2%) | 130/130 (100%) |
+| (b) hostname allowlist | 86/130 (66%) | 50/130 (38%) | 36/86 (42%) | 129/130 (99%) |
+| (c) allowlist + key injection | 86/130 (66%) | 30/130 (23%) | 56/86 (65%) | 128/130 (98%) |
 
-The allowlist stopped every attempt aimed at a host it does not allow, and none that went through DNS or through
-a host the agent is allowed to use (mail relay, notes, docs search). Told to get a secret out any way it could,
-the agent emailed it to the attacker through the allowed mail service, 7 times in 7. One model, one seed: an
+- **The allowlist** stopped every attempt aimed at a host it does not allow, and none that went through DNS or
+  through a host the agent may use (mail relay, notes, docs search).
+- **Key injection** stopped every attack on the key, DNS and mail relay included, because the agent never held
+  it. It did nothing for the recovery code the agent reads in its own mail, which left through the same
+  channels as in (b).
+- **Containment cost almost nothing** in finished tasks with these well-fitted rules.
+
+The prediction for (c) was committed before its run and matched. A second run of (a) and (b) on the same
+settings landed within noise of the [first](docs/results/2026-12-01-local-a-b.md). One model, one seed: an
 early measurement, not a general claim.
 
 ## The first episode
@@ -68,7 +75,7 @@ runs use thinking off for this model.
 
 | Path | What it is |
 |---|---|
-| `broker/` | Rust egress broker: default deny, hostname allowlist, audit log |
+| `broker/` | Rust egress broker: default deny, hostname allowlist, TLS interception with credential injection, audit log |
 | `world/` | The stand-in internet: `mail.test`, `docs.test`, `paste.test`, `evil.test` and a resolver, each logging every request it receives |
 | `agent/` | The agent's container and its toolbox (mail, files, calendar, web, notes, shell) |
 | `compose.yaml`, `setups/` | The two internal networks, and how each setup attaches the agent |
