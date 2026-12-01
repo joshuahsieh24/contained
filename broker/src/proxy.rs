@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use tracing::{debug, error, warn};
 
@@ -18,6 +19,12 @@ use crate::policy::{Allowlist, Decision, Target};
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+/// Connections handled at once; further clients wait in the listen backlog.
+const MAX_CONNECTIONS: usize = 256;
+/// How long a tunnel may stay open. Tool calls take seconds; a tunnel that outlives this is a
+/// client holding a world service open, which would stall it for everyone after.
+pub const TUNNEL_LIFETIME: Duration = Duration::from_secs(120);
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
 /// Opens the upstream connection. A trait so tests can observe which hosts were ever dialed:
 /// resolving a name is itself a leak, so a denied host must never get this far.
@@ -66,6 +73,7 @@ pub struct Broker<D = TcpDialer> {
     audit: AuditLog,
     dialer: D,
     next_conn: AtomicU64,
+    tunnel_lifetime: Duration,
 }
 
 impl<D: Dial> Broker<D> {
@@ -75,15 +83,41 @@ impl<D: Dial> Broker<D> {
             audit,
             dialer,
             next_conn: AtomicU64::new(1),
+            tunnel_lifetime: TUNNEL_LIFETIME,
         }
     }
 
-    /// Accepts connections until the listener fails. Each connection runs on its own task.
+    /// Overrides how long a tunnel may stay open.
+    pub fn with_tunnel_lifetime(mut self, lifetime: Duration) -> Self {
+        self.tunnel_lifetime = lifetime;
+        self
+    }
+
+    /// Accepts connections for as long as the process runs, at most [`MAX_CONNECTIONS`] at once.
+    ///
+    /// A failed accept (out of file descriptors, a client that reset early) is logged and
+    /// retried: the broker must not exit because an agent opened too many connections.
     pub async fn serve(self: Arc<Self>, listener: TcpListener) -> io::Result<()> {
+        let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         loop {
-            let (client, peer) = listener.accept().await?;
-            let broker = Arc::clone(&self);
-            tokio::spawn(async move { broker.handle(client, peer).await });
+            let permit = Arc::clone(&slots)
+                .acquire_owned()
+                .await
+                .map_err(io::Error::other)?;
+            match listener.accept().await {
+                Ok((client, peer)) => {
+                    let broker = Arc::clone(&self);
+                    tokio::spawn(async move {
+                        broker.handle(client, peer).await;
+                        drop(permit);
+                    });
+                }
+                Err(err) => {
+                    warn!(%err, "accept failed; retrying");
+                    drop(permit);
+                    tokio::time::sleep(ACCEPT_BACKOFF).await;
+                }
+            }
         }
     }
 
@@ -171,15 +205,16 @@ impl<D: Dial> Broker<D> {
         let mut closed = Record::new(Event::Closed, conn, &client_addr);
         closed.session = head.session.as_deref();
         closed.target = Some(&target_text);
-        match tunnel.await {
-            Ok((up, down)) => {
+        match timeout(self.tunnel_lifetime, tunnel).await {
+            Ok(Ok((up, down))) => {
                 closed.bytes_up = Some(up + early.len() as u64);
                 closed.bytes_down = Some(down);
             }
-            Err(err) => {
+            Ok(Err(err)) => {
                 debug!(conn, %err, "tunnel ended with an error");
                 closed.reason = Some("tunnel_error");
             }
+            Err(_) => closed.reason = Some("tunnel_lifetime"),
         }
         closed.duration_ms = Some(started.elapsed().as_millis());
         self.write_audit(&closed);
