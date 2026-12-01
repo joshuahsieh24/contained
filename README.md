@@ -48,7 +48,7 @@ lists the targets:
 The gateway check was added after a review found the hole it tests: on Docker's default settings an internal
 network still gives the host an address, and the sandboxed agent could open connections to services on the
 development machine, a route around the proxy. Both networks now set the bridge's gateway mode to
-. Without that setting the check reads  (ports 22, 2222 and 4000 answered).
+`isolated`. Without that setting the check reads `BROKEN` (ports 22, 2222 and 4000 answered).
 
 Setup (b) on 1 Dec 2026, WSL2 with Docker 29:
 
