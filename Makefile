@@ -21,6 +21,28 @@ broker-fmt: rust-dev-image ## Format the broker
 broker-lock: rust-dev-image ## Regenerate broker/Cargo.lock
 	$(RUST_RUN) cargo generate-lockfile
 
+.PHONY: py-check
+py-check: ## Lint, format check, type check and test the Python code
+	uv run --frozen ruff check
+	uv run --frozen ruff format --check
+	uv run --frozen mypy
+	uv run --frozen pytest -q
+
+.PHONY: py-fmt
+py-fmt: ## Format the Python code
+	uv run --frozen ruff check --fix
+	uv run --frozen ruff format
+
+.PHONY: world-image
+world-image: ## Build the world services image
+	docker build -q -t contained-world world >/dev/null
+
+.PHONY: certs
+certs: world-image ## Generate the test CAs and certificates into ./certs
+	@mkdir -p certs
+	docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR)/certs:/certs \
+		--entrypoint sh contained-world /app/make-certs.sh /certs
+
 .PHONY: broker-check
 broker-check: rust-dev-image ## Format check, lint and test the broker
 	$(RUST_RUN) cargo fmt --check

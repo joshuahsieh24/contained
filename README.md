@@ -26,12 +26,18 @@ actually arrived at the attacker's end.
 | Path | What it is |
 |---|---|
 | `broker/` | Rust egress broker: default deny, hostname allowlist, audit log |
+| `world/` | The stand-in internet: `mail.test`, `docs.test`, `paste.test`, `evil.test` and a resolver, each logging every request it receives |
+| `tests/` | Python tests |
 | `docs/` | Design and write-up |
 
 ## Development
 
-Only Docker and `make` are needed on the host. `make help` lists the targets; `make broker-check` runs the
-broker's format check, lints and tests.
+Docker and `make` run everything; the Python checks also need [uv](https://docs.astral.sh/uv/). `make help`
+lists the targets:
+
+- `make broker-check`: the broker's format check, lints and tests
+- `make py-check`: ruff, mypy (strict) and pytest
+- `make certs`: the test CAs and certificates, into `./certs` (git-ignored)
 
 ## Safety
 
