@@ -30,8 +30,8 @@ py-check: ## Lint, format check, type check and test the Python code
 
 .PHONY: py-fmt
 py-fmt: ## Format the Python code
-	uv run --frozen ruff check --fix
 	uv run --frozen ruff format
+	uv run --frozen ruff check --fix
 
 .PHONY: world-image
 world-image: ## Build the world services image
@@ -42,6 +42,17 @@ certs: world-image ## Generate the test CAs and certificates into ./certs
 	@mkdir -p certs
 	docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR)/certs:/certs \
 		--entrypoint sh contained-world /app/make-certs.sh /certs
+
+SETUP ?= b
+HARNESS := PYTHONPATH=harness uv run --frozen python -m contained
+
+.PHONY: prove
+prove: certs ## Prove a setup isolates the agent (SETUP=a or b, default b)
+	$(HARNESS) prove --setup $(SETUP)
+
+.PHONY: down
+down: ## Stop and remove every container and network of the stack
+	docker compose -p contained down --volumes --remove-orphans --timeout 2
 
 .PHONY: broker-check
 broker-check: rust-dev-image ## Format check, lint and test the broker

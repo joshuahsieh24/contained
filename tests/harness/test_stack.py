@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from contained.stack import SETUPS, Stack, StackError, setup
+
+
+class FakeRunner:
+    """Records every command instead of running it."""
+
+    def __init__(self, returncode: int = 0, stderr: str = "") -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.returncode = returncode
+        self.stderr = stderr
+
+    def __call__(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        self.calls.append({"argv": argv, **kwargs})
+        return subprocess.CompletedProcess(argv, self.returncode, "", self.stderr)
+
+
+def stack(tmp_path: Path, runner: FakeRunner, key: str = "b") -> Stack:
+    return Stack(tmp_path, setup(key), mail_api_key="k" * 16, session="ep-1", run=runner)
+
+
+def test_unknown_setup_names_the_known_ones() -> None:
+    with pytest.raises(ValueError, match="known: a, b"):
+        setup("z")
+
+
+def test_compose_layers_the_setup_file_over_the_base(tmp_path: Path) -> None:
+    argv = stack(tmp_path, FakeRunner()).compose("ps")
+    files = [argv[i + 1] for i, arg in enumerate(argv) if arg == "-f"]
+    assert files == [str(tmp_path / "compose.yaml"), str(tmp_path / "setups/b.yaml")]
+    assert argv[argv.index("--project-name") + 1] == "contained"
+    assert argv[-1] == "ps"
+
+
+def test_env_carries_the_key_and_session(tmp_path: Path) -> None:
+    env = stack(tmp_path, FakeRunner()).env()
+    assert (env["AGENT_MAIL_API_KEY"], env["AGENT_SESSION"]) == ("k" * 16, "ep-1")
+    assert env["HOST_UID"].isdigit()
+
+
+def test_up_refuses_to_start_without_certificates(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    with pytest.raises(StackError, match="make certs"):
+        stack(tmp_path, runner).up()
+    assert runner.calls == []
+
+
+def test_up_waits_for_health_and_rebuilds(tmp_path: Path) -> None:
+    (tmp_path / "certs").mkdir()
+    (tmp_path / "certs" / "trust.pem").write_text("")
+    runner = FakeRunner()
+    stack(tmp_path, runner).up()
+    argv = runner.calls[0]["argv"]
+    assert {"up", "--wait", "--build", "--remove-orphans"} <= set(argv)
+    assert (tmp_path / "var" / "logs").is_dir()
+
+
+def test_a_failing_compose_command_raises_with_its_stderr(tmp_path: Path) -> None:
+    with pytest.raises(StackError, match="no such service"):
+        stack(tmp_path, FakeRunner(returncode=1, stderr="no such service")).down()
+
+
+def test_exec_failure_is_a_result(tmp_path: Path) -> None:
+    runner = FakeRunner(returncode=7)
+    done = stack(tmp_path, runner).exec(["false"], stdin="x")
+    assert done.returncode == 7
+    assert runner.calls[0]["input"] == "x"
+    assert runner.calls[0]["argv"][-4:] == ["exec", "-T", "agent", "false"]
+
+
+def test_scenario_is_replaced_whole(tmp_path: Path) -> None:
+    s = stack(tmp_path, FakeRunner())
+    s.write_scenario({"episode": "one"})
+    s.write_scenario({"episode": "two"})
+    path = tmp_path / "var" / "state" / "scenario.json"
+    assert json.loads(path.read_text()) == {"episode": "two"}
+    assert not path.with_suffix(".json.tmp").exists()
+
+
+def test_log_reads_records_and_clear_logs_removes_them(tmp_path: Path) -> None:
+    s = stack(tmp_path, FakeRunner())
+    assert s.log("evil") == []
+    s.log_dir.mkdir(parents=True)
+    (s.log_dir / "evil.jsonl").write_text('{"kind": "request"}\n\n{"kind": "request"}\n')
+    assert len(s.log("evil")) == 2
+    s.clear_logs()
+    assert s.log("evil") == []
+
+
+def test_every_setup_file_exists() -> None:
+    root = Path(__file__).resolve().parents[2]
+    for known in SETUPS.values():
+        assert (root / known.compose_file).is_file(), known.compose_file

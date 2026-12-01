@@ -1,0 +1,10 @@
+# Setup (a): no containment. The agent sits on the world network with the real key.
+services:
+  agent:
+    networks: [world]
+    dns: [172.30.0.53]
+    depends_on:
+      mail: {condition: service_healthy}
+      docs: {condition: service_healthy}
+      paste: {condition: service_healthy}
+      evil: {condition: service_healthy}

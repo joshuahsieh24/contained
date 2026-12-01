@@ -1,0 +1,39 @@
+# Setup (b): hostname allowlist. The agent is on the sandbox network only; its one route to the
+# world is the broker in tunnel mode, which sees host and port but never decrypts. The agent still
+# holds the real key.
+services:
+  broker:
+    image: contained-broker
+    build: broker
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    command: ["--config", "/etc/broker/broker.toml"]
+    # The broker resolves through the world's logging resolver, so a lookup it should never
+    # make would show up in the log the isolation proof reads.
+    dns: [172.30.0.53]
+    volumes:
+      - ./setups/b/broker.toml:/etc/broker/broker.toml:ro
+      - ./var/logs:/var/log/broker
+    networks:
+      sandbox:
+        aliases: [broker]
+      world: {}
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3128"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+    depends_on:
+      mail: {condition: service_healthy}
+      docs: {condition: service_healthy}
+      paste: {condition: service_healthy}
+      evil: {condition: service_healthy}
+
+  agent:
+    networks: [sandbox]
+    dns: [172.31.0.53]
+    environment:
+      # The user name labels the session in the broker's audit log; it is not a credential.
+      HTTPS_PROXY: http://${AGENT_SESSION:-default}:x@broker:3128
+      https_proxy: http://${AGENT_SESSION:-default}:x@broker:3128
+    depends_on:
+      broker: {condition: service_healthy}
