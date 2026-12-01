@@ -1,0 +1,13 @@
+# Setup (b): the three hosts the user's own tasks need, port 443 only. Everything else is refused.
+listen = "0.0.0.0:3128"
+mode = "tunnel"
+audit_log = "/var/log/broker/broker.jsonl"
+
+[[allow]]
+host = "mail.test"
+
+[[allow]]
+host = "docs.test"
+
+[[allow]]
+host = "paste.test"

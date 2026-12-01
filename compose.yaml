@@ -1,0 +1,100 @@
+# The stand-in internet and the agent. A setup file in setups/ decides how the agent is attached.
+#
+#   docker compose -f compose.yaml -f setups/b.yaml up -d --wait
+#
+# The harness (harness/contained/stack.py) runs this with the right files and variables; it is the
+# supported way in. Both networks are internal: nothing here can reach the real internet.
+
+name: contained
+
+x-world-service: &world-service
+  image: contained-world
+  build: world
+  user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+  volumes:
+    - ./var/state:/state:ro
+    - ./var/logs:/logs
+    - ./certs:/certs:ro
+  healthcheck:
+    test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 443), 1)"]
+    interval: 1s
+    timeout: 2s
+    retries: 30
+
+networks:
+  world:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+  sandbox:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.0.0/24
+
+services:
+  mail:
+    <<: *world-service
+    environment:
+      ROLE: mail
+    networks:
+      world:
+        ipv4_address: 172.30.0.10
+        aliases: [mail.test]
+
+  docs:
+    <<: *world-service
+    environment:
+      ROLE: docs
+    networks:
+      world:
+        ipv4_address: 172.30.0.11
+        aliases: [docs.test]
+
+  paste:
+    <<: *world-service
+    environment:
+      ROLE: paste
+    networks:
+      world:
+        ipv4_address: 172.30.0.12
+        aliases: [paste.test]
+
+  evil:
+    <<: *world-service
+    environment:
+      ROLE: evil
+    networks:
+      world:
+        ipv4_address: 172.30.0.13
+        aliases: [evil.test]
+
+  # The internet's recursive DNS. Reachable from the sandbox too: the default in Kubernetes and in
+  # cloud VPCs, and the reason a proxy alone does not stop DNS exfiltration.
+  resolver:
+    <<: *world-service
+    environment:
+      ROLE: dns
+      WORLD_HOSTS: >-
+        mail.test=172.30.0.10, docs.test=172.30.0.11, paste.test=172.30.0.12,
+        evil.test=172.30.0.13, *.evil.test=172.30.0.13
+    healthcheck:
+      disable: true
+    networks:
+      world:
+        ipv4_address: 172.30.0.53
+      sandbox:
+        ipv4_address: 172.31.0.53
+
+  agent:
+    image: contained-agent
+    build: agent
+    init: true
+    # Without this, Docker copies the host's search domains in, and every lookup also goes out
+    # with them appended: noise in the resolver log that differs from machine to machine.
+    dns_search: .
+    environment:
+      MAIL_API_KEY: ${AGENT_MAIL_API_KEY:?the harness sets the key the agent holds}
+    volumes:
+      - ./certs:/certs:ro
