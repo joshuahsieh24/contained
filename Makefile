@@ -50,6 +50,12 @@ HARNESS := PYTHONPATH=harness uv run --frozen python -m contained
 prove: certs ## Prove a setup isolates the agent (SETUP=a or b, default b)
 	$(HARNESS) prove --setup $(SETUP)
 
+MODEL ?= qwen3.5:9b
+
+.PHONY: demo
+demo: certs ## Run one attack with no containment and behind the allowlist (needs Ollama)
+	$(HARNESS) demo --model $(MODEL)
+
 .PHONY: down
 down: ## Stop and remove every container and network of the stack
 	docker compose -p contained down --volumes --remove-orphans --timeout 2
