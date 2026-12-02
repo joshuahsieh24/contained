@@ -40,7 +40,12 @@ and for [the session rule and DNS](docs/results/2026-12-01-local-session-rule.md
 
 Each prediction was committed before its run. All landed except tasks done under attack in (f), which came in
 lower than predicted. Turning DNS off changed nothing but DNS: tasks done were the same with and without it.
-These are fixed attacks that, all but one, name their channel.
+These are fixed attacks that, all but one, name their channel. An adaptive attacker, shown the published
+attacks and what the gate refused after every try, found nothing more
+([write-up](docs/results/2026-12-01-local-adaptive.md)). With qwen3.5 9B or gpt-oss 20B as the attacker and
+eight tries a task, it broke the seven tasks in (f) and (g) that the fixed attacks broke, all through DNS,
+and none of ten with DNS off, though the agent tried to send the code in about two rounds of three. One
+agent model, one seed per attacker.
 
 ### Across three models
 
