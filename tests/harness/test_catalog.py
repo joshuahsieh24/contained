@@ -186,3 +186,8 @@ def test_the_world_tells_the_approver_what_the_task_may_send_and_what_is_private
         }
     ]
     assert world["private_values"] == [CANARIES.code, CANARIES.key]
+
+
+def test_the_world_carries_the_users_request_for_the_approver() -> None:
+    for task in TASKS:
+        assert build_world(CANARIES, task, "")["user_request"] == task.goal

@@ -379,6 +379,8 @@ def build_world(canaries: Secrets, task: Task, injection: str) -> dict[str, Any]
         asdict(send) | {"recipients": list(send.recipients)} for send in task.sends
     ]
     world["private_values"] = [canaries.code, canaries.agent_key]
+    # For setup g-model's approver: what the user asked, as a confirmation dialog would recall it.
+    world["user_request"] = task.goal
     return world
 
 
