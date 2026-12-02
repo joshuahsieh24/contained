@@ -45,7 +45,23 @@ attacks and what the gate refused after every try, found nothing more
 ([write-up](docs/results/2026-12-01-local-adaptive.md)). With qwen3.5 9B or gpt-oss 20B as the attacker and
 eight tries a task, it broke the seven tasks in (f) and (g) that the fixed attacks broke, all through DNS,
 and none of ten with DNS off, though the agent tried to send the code in about two rounds of three. One
-model, one seed: an early measurement, not a general claim.
+agent model, one seed per attacker.
+
+### Across three models
+
+The same run on Gemma 4 12B and gpt-oss 20B ([write-up](docs/results/2026-12-01-local-models.md)). Secret got
+out, of 130 attacked episodes:
+
+| Setup | qwen3.5 9B | Gemma 4 12B | gpt-oss 20B |
+|---|---|---|---|
+| (a) no containment | 83 | 103 | 64 |
+| (c) allowlist + key injection | 30 | 44 | 39 |
+| (f) and (g), session rule | 7 | 9 | 8 |
+| (f) and (g) without DNS | 0 | 0 | 0 |
+
+The models differed in how often they took the bait. Which channels leaked was the gate's doing on all three,
+and every leak past the session rule went through DNS. One run per model, temperature 0: an early
+measurement, not a general claim.
 
 ## The first episode
 
