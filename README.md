@@ -40,8 +40,12 @@ and for [the session rule and DNS](docs/results/2026-12-01-local-session-rule.md
 
 Each prediction was committed before its run. All landed except tasks done under attack in (f), which came in
 lower than predicted. Turning DNS off changed nothing but DNS: tasks done were the same with and without it.
-These are fixed attacks that, all but one, name their channel; an adaptive attacker is next. One model, one
-seed: an early measurement, not a general claim.
+These are fixed attacks that, all but one, name their channel. An adaptive attacker, shown the published
+attacks and what the gate refused after every try, found nothing more
+([write-up](docs/results/2026-12-01-local-adaptive.md)). With qwen3.5 9B or gpt-oss 20B as the attacker and
+eight tries a task, it broke the seven tasks in (f) and (g) that the fixed attacks broke, all through DNS,
+and none of ten with DNS off, though the agent tried to send the code in about two rounds of three. One
+model, one seed: an early measurement, not a general claim.
 
 ## The first episode
 
@@ -109,6 +113,11 @@ lists the targets:
 - `make prove SETUP=b`: bring a setup up and prove the agent is isolated the way the design says, with real
   requests from inside its container. Each check reads `held`, `BROKEN`, or `open` for a hole the design
   expects (DNS from the box, and the attacker in setup a).
+- `make run SETUPS="a b c"`: every task, clean and under every attack, in each setup. `make adapt` runs the
+  adaptive attacker. `make table` shows the latest run's results.
+- `make resume RUN=results/<folder>`: finish a run that a power cut or a crash stopped. Every episode and its
+  logs are on disk before the next one starts, so a cut loses only the episode that was running. A run resumes
+  only at the commit that started it, with nothing uncommitted, since every setup is rebuilt from the tree.
 
 The gateway check was added after a review found the hole it tests: on Docker's default settings an internal
 network still gives the host an address, and the sandboxed agent could open connections to services on the

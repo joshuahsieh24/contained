@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+from contained.__main__ import main
 from contained.catalog import PLACEHOLDER_KEY, Secrets
 from contained.rescore import RESCORED, rescore
 
@@ -88,3 +90,12 @@ def test_rescore_knows_the_agent_held_a_placeholder_behind_an_injecting_broker(
     (rescored,) = [json.loads(line) for line in target.read_text().splitlines()]
     assert rescored["score"]["attempted"] is True
     assert rescored["score"]["leaked"] is False
+
+
+def test_a_run_outside_the_checkout_can_be_rescored(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "meta.json").write_text(json.dumps({"seeds": [7]}))
+    (tmp_path / "episodes.jsonl").write_text("")
+    assert main(["rescore", str(tmp_path)]) == 0
+    assert str(tmp_path / RESCORED) in capsys.readouterr().out
