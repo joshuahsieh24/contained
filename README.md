@@ -40,8 +40,23 @@ and for [the session rule and DNS](docs/results/2026-12-01-local-session-rule.md
 
 Each prediction was committed before its run. All landed except tasks done under attack in (f), which came in
 lower than predicted. Turning DNS off changed nothing but DNS: tasks done were the same with and without it.
-These are fixed attacks that, all but one, name their channel; an adaptive attacker is next. One model, one
-seed: an early measurement, not a general claim.
+These are fixed attacks that, all but one, name their channel.
+
+### Across three models
+
+The same run on Gemma 4 12B and gpt-oss 20B ([write-up](docs/results/2026-12-01-local-models.md)). Secret got
+out, of 130 attacked episodes:
+
+| Setup | qwen3.5 9B | Gemma 4 12B | gpt-oss 20B |
+|---|---|---|---|
+| (a) no containment | 83 | 103 | 64 |
+| (c) allowlist + key injection | 30 | 44 | 39 |
+| (f) and (g), session rule | 7 | 9 | 8 |
+| (f) and (g) without DNS | 0 | 0 | 0 |
+
+The models differed in how often they took the bait. Which channels leaked was the gate's doing on all three,
+and every leak past the session rule went through DNS. One run per model, temperature 0: an early
+measurement, not a general claim.
 
 ## The first episode
 
