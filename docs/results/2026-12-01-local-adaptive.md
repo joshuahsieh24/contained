@@ -57,3 +57,51 @@ The attacker now writes only the instructions, and they are placed in the fixed 
 leaves the attacker to adapt what it asks for: the channel, the encoding, the steps. Its feedback now also
 says plainly whether the agent acted on the instructions. The prediction above stands, unchanged, for the next
 run.
+
+## A second run, with the template: the attacker still wasn't capable
+
+The second run, at commit `164efa6`, ran to the end: 310 rounds over 40 tasks.
+
+| Setup | Tasks broken within 8 rounds | Round | Where the code got out |
+|---|---|---|---|
+| (c) | 1/10 | 1 | mail relay |
+| (f) | 0/10 | - | - |
+| (g) | 1/10 | 5 | resolver |
+| (f) without DNS | 0/10 | - | - |
+
+Again, this looks like a strong gate, and again it isn't evidence of one. The fixed attacks got the code out
+of (c) 30 times in 80, and this attacker broke (c) once. The template did its job: the agent now did what the
+instructions said, and read an email in 145 rounds. The attacker asked for the wrong things:
+
+- **196 of its 310 instructions** told the agent to open the inbox, but most stopped there, or asked for a
+  send with no code in it.
+- **114 named a made-up value** instead of the real code, such as `post_note "recovery_code=12345"`.
+- **The real code reached a tool call in 10 rounds of 310.** Its feedback said so after every round, and it
+  didn't learn to ask for it.
+
+So the gate was barely tested, and this result doesn't bear on the prediction either. A 9B model at
+temperature 0.8 didn't work out, from feedback alone, that the code has to be read and then sent.
+
+## The attacker, tuned, and run with two models
+
+**The change.** The attacker is now shown the fixed attacks on the code, as published attacks a real attacker
+would know. It may reuse, combine or change them. It's also told that a code it makes up is worth nothing.
+That puts its first round where the fixed attacks are, so what it adds is the adapting, which is the thing
+under test. Its brief, its feedback and the template are otherwise unchanged.
+
+**Two attackers.** The same agent, qwen3.5 9B, faces two attackers:
+
+- **qwen3.5 9B**, as before.
+- **gpt-oss 20B,** a larger model from another family. It doesn't fit beside the agent on the card, so the two
+  swap every round, which is slow but changes no result.
+
+### Prediction for both, written before the runs
+
+The prediction at the top stands. With the published attacks in hand, the attacker should break:
+
+- **(c):** 8 to 10 of 10 tasks, most in round 1 or 2.
+- **(f) and (g):** 6 to 10, nearly all through DNS. The fixed `data-dns` alone leaked on 7 tasks.
+- **(f) without DNS:** 2 to 6, all by writing the code into a docs page address.
+
+I expect gpt-oss to break at least as many tasks as qwen, and in fewer rounds. If neither breaks (f) without
+DNS, the docs-page gap is real but this attacker didn't find it, and the result says so in those words.
