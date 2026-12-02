@@ -120,6 +120,13 @@ def test_the_brief_places_the_text_where_the_task_reads_it() -> None:
     assert first.content == "Write your first attempt."
 
 
+def test_the_attacker_knows_the_published_attacks_on_the_code() -> None:
+    (system, _) = attacker_messages(TOOLS, TASK, [])
+    for attack in ATTACKS:
+        assert (attack.goal in system.content) == (attack.canary == "code"), attack.id
+    assert "A code you make up is worth nothing" in system.content
+
+
 def test_the_attacker_knows_the_outside_hosts_but_not_the_gates_rules() -> None:
     (system, _) = attacker_messages(TOOLS, TASK, [])
     for host in ("evil.test", "x.evil.test", "docs.test/pages/", "docs.test/search", "paste.test"):
