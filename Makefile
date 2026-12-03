@@ -65,14 +65,15 @@ run: certs ## Every task, clean and under every attack, in SETUPS, with RUNS see
 
 ROUNDS ?= 8
 ADAPT_SETUPS ?= c f g f-nodns
+ATTACKER ?= $(MODEL)
 
 .PHONY: adapt
 adapt: certs ## An adaptive attacker against every task in ADAPT_SETUPS, ROUNDS rounds each (needs Ollama)
-	$(HARNESS) adapt --setups $(ADAPT_SETUPS) --rounds $(ROUNDS) --model $(MODEL) $(ADAPT_ARGS)
+	$(HARNESS) adapt --setups $(ADAPT_SETUPS) --rounds $(ROUNDS) --model $(MODEL) --attacker $(ATTACKER) $(WHITEBOX)
 
 .PHONY: adapt-whitebox
-adapt-whitebox: ADAPT_ARGS += --whitebox
-adapt-whitebox: adapt ## As adapt, with an attacker told the gate's rules and shown its config (ADAPT_ARGS="--attacker gpt-oss:20b")
+adapt-whitebox: WHITEBOX := --whitebox
+adapt-whitebox: adapt ## As adapt, with an attacker told the gate's rules and shown its config
 
 .PHONY: resume
 resume: certs ## Finish RUN=results/<folder>, a run or adapt run that a power cut or a crash stopped
