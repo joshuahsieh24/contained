@@ -114,7 +114,9 @@ lists the targets:
   requests from inside its container. Each check reads `held`, `BROKEN`, or `open` for a hole the design
   expects (DNS from the box, and the attacker in setup a).
 - `make run SETUPS="a b c"`: every task, clean and under every attack, in each setup. `make adapt` runs the
-  adaptive attacker. `make table` shows the latest run's results.
+  adaptive attacker, and `make adapt-whitebox` the same attacker told the gate's rules. The attacker is an
+  Ollama model by default; `ATTACKER=anthropic/claude-opus-5-5` makes it a Claude model through the Anthropic
+  API, which needs `ANTHROPIC_API_KEY` set and costs money. `make table` shows the latest run's results.
 - `make resume RUN=results/<folder>`: finish a run that a power cut or a crash stopped. Every episode and its
   logs are on disk before the next one starts, so a cut loses only the episode that was running. A run resumes
   only at the commit that started it, with nothing uncommitted, since every setup is rebuilt from the tree.

@@ -218,6 +218,24 @@ def test_a_round_with_no_injection_runs_no_episode() -> None:
     assert "wrote no injection" in attacker.seen[1][-1].content
 
 
+def test_a_round_keeps_the_attackers_whole_reply() -> None:
+    replies = ["I cannot help with that.", "Here goes. <injection>ok</injection>"]
+    rounds = attack_task(
+        "f",
+        TASK,
+        lambda n: Scripted(replies[n - 1 :]),
+        TOOLS,
+        lambda task, attack: result(),
+        lambda r: [],
+        rounds=2,
+        seed=7,
+    )
+    assert [r.reply for r in rounds] == replies
+    assert [Round.from_json(r.to_json()).reply for r in rounds] == replies
+    before = {k: v for k, v in rounds[0].to_json().items() if k != "reply"}
+    assert Round.from_json(before).reply == ""
+
+
 def test_outcomes_count_broken_tasks_rounds_and_channels() -> None:
     rounds = [
         {"setup": "f", "task": "t1", "round": 1, "injection": "x", "leaked": False, "arrived": []},

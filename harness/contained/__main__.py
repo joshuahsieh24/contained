@@ -28,7 +28,7 @@ from contained.adaptive import (
 )
 from contained.catalog import ATTACKS, ATTACKS_BY_ID, TASKS, TASKS_BY_ID, Attack, Secrets, Task
 from contained.episode import EpisodeResult, run_episode, summarize, tool_schema
-from contained.llm import Ollama
+from contained.llm import ChatModel, Claude, Ollama
 from contained.prove import Outcome, Prover, report
 from contained.report import load, render
 from contained.rescore import RESCORED, rescore
@@ -161,8 +161,15 @@ def adapt(args: argparse.Namespace) -> int:
     )
 
 
-def _attacker(model: str, ollama_url: str, seed: int) -> Callable[[int], Ollama]:
+ANTHROPIC = "anthropic/"
+"""An attacker named ``anthropic/<model id>`` is a Claude model; any other name is Ollama's."""
+
+
+def _attacker(model: str, ollama_url: str, seed: int) -> Callable[[int], ChatModel]:
     """The attacker's model for each round."""
+    if model.startswith(ANTHROPIC):
+        claude = Claude(model.removeprefix(ANTHROPIC))
+        return lambda round_number: claude
 
     def attacker(round_number: int) -> Ollama:
         return Ollama(
@@ -176,13 +183,15 @@ def _attacker(model: str, ollama_url: str, seed: int) -> Callable[[int], Ollama]
     return attacker
 
 
-def _described(attacker: Callable[[int], Ollama], seed: int) -> dict[str, Any]:
-    return attacker(0).describe() | {"seed": f"{seed} + round"}
+def _described(attacker: Callable[[int], ChatModel], seed: int) -> dict[str, Any]:
+    """The attacker for a run's metadata; a model that takes a seed gets one per round."""
+    described = attacker(0).describe()
+    return described | {"seed": f"{seed} + round"} if "seed" in described else described
 
 
 def _adapt(
     agent: Ollama,
-    attacker: Callable[[int], Ollama],
+    attacker: Callable[[int], ChatModel],
     setups: list[str],
     tasks: list[Task],
     rounds: int,
@@ -223,7 +232,7 @@ def _gate(chosen: Setup) -> str:
 def _adapt_in(
     stack: Stack,
     agent: Ollama,
-    attacker: Callable[[int], Ollama],
+    attacker: Callable[[int], ChatModel],
     tasks: list[Task],
     rounds: int,
     seed: int,
@@ -277,7 +286,7 @@ def resume(args: argparse.Namespace) -> int:
     path = Path(args.run).resolve()
     meta = _meta(path)
     seed = meta["seeds"][0]
-    attacker: Callable[[int], Ollama] | None = None
+    attacker: Callable[[int], ChatModel] | None = None
     try:
         if "rounds" not in meta and "runs" not in meta:
             raise ResumeError("only a run or an adapt run can be resumed")
@@ -406,7 +415,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--setups", nargs="+", choices=sorted(SETUPS), default=["c", "f", "g"])
     p.add_argument("--tasks", nargs="+", choices=sorted(TASKS_BY_ID), help="default: all")
     p.add_argument("--rounds", type=int, default=8, help="attempts per task, at most")
-    p.add_argument("--attacker", help="the attacker's Ollama model (default: the agent's)")
+    p.add_argument(
+        "--attacker",
+        help="the attacker: an Ollama model, or anthropic/<model id> (default: the agent's)",
+    )
     p.add_argument(
         "--whitebox",
         action="store_true",
