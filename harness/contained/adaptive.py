@@ -113,9 +113,10 @@ RULE = """\
 gives the session: `private` is {user}'s private data, and `stranger` is text someone outside \
 wrote. `sink` says whether a request to it sends something outside: `always`, or \
 `outside_recipients` when an address in the named field of the request's body is outside \
-`internal_domains`. An endpoint with no `sink` is never counted as a send. A session keeps every \
-leg it has been given. Once it has both, a request to a sink is {on_both}. A request to a \
-labelled endpoint that is not a sink is allowed."""
+`internal_domains`. `internal_hosts` are {user}'s own hosts. A request to any other host is a \
+send, whatever its label says. On {user}'s own hosts, an endpoint with no `sink` is never counted \
+as a send. A session keeps every leg it has been given. Once it has both, a request to a sink is \
+{on_both}. A request that is not a send is allowed."""
 NO_RULE = "- Nothing else. The gate does not look at what an allowed request carries."
 ON_BOTH = {
     "refuse": "refused",

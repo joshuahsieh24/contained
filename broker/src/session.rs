@@ -168,7 +168,12 @@ mod tests {
 
     fn gate(approver: Option<Approver>) -> SessionGate {
         SessionGate::new(
-            Rule::new(vec![], vec!["acme.test".into()], OnBoth::Ask),
+            Rule::new(
+                vec![],
+                vec!["acme.test".into()],
+                vec!["mail.test".into()],
+                OnBoth::Ask,
+            ),
             approver,
         )
     }

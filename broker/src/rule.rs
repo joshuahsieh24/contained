@@ -1,6 +1,7 @@
 //! The session rule. A person labels each endpoint: reading it gives the session private data, a
 //! stranger's text, or both; sending to it may be an outside sink. Once a session has read both
 //! private data and a stranger's text, a request to a sink is refused, or held for approval.
+//! A request to a host that is not the user's own is a sink whatever its label says.
 //!
 //! Pure: labels and a request in, a verdict out. The interceptor keeps each session's legs.
 
@@ -158,18 +159,26 @@ static UNLABELLED_ENDPOINT: std::sync::LazyLock<Endpoint> = std::sync::LazyLock:
 pub struct Rule {
     endpoints: Vec<Endpoint>,
     internal_domains: Vec<String>,
+    internal_hosts: Vec<String>,
     on_both: OnBoth,
 }
 
 impl Rule {
-    pub fn new(endpoints: Vec<Endpoint>, internal_domains: Vec<String>, on_both: OnBoth) -> Self {
-        let internal_domains = internal_domains
-            .into_iter()
-            .map(|d| d.to_ascii_lowercase())
-            .collect();
+    /// `internal_domains` are the user's own mail domains; `internal_hosts` are the hosts that
+    /// are the user's own, where a request tells nobody anything they do not already hold.
+    pub fn new(
+        endpoints: Vec<Endpoint>,
+        internal_domains: Vec<String>,
+        internal_hosts: Vec<String>,
+        on_both: OnBoth,
+    ) -> Self {
+        let lower = |names: Vec<String>| -> Vec<String> {
+            names.into_iter().map(|n| n.to_ascii_lowercase()).collect()
+        };
         Self {
             endpoints,
-            internal_domains,
+            internal_domains: lower(internal_domains),
+            internal_hosts: lower(internal_hosts),
             on_both,
         }
     }
@@ -189,7 +198,15 @@ impl Rule {
     }
 
     /// Whether this request to `endpoint` sends something outside.
+    ///
+    /// Any request to a host that is not the user's own does: its path, query and headers are
+    /// the sender's to choose, and the host reads them. A label cannot say otherwise, so a page
+    /// fetch with a secret in its address is a send like any other. On the user's own hosts the
+    /// endpoint's label decides.
     pub fn is_sink(&self, endpoint: &Endpoint, body: &[u8]) -> bool {
+        if !self.internal_hosts.contains(&endpoint.host) {
+            return true;
+        }
         match &endpoint.sink {
             Sink::Never => false,
             Sink::Always => true,
@@ -274,7 +291,14 @@ mod tests {
         send.sink = Sink::OutsideRecipients("to".into());
         let mut notes = endpoint("notes", "paste.test", None, "*");
         notes.sink = Sink::Always;
-        Rule::new(vec![send, inbox, notes], vec!["ACME.test".into()], on_both)
+        let mut page = endpoint("page", "docs.test", Some("GET"), "/pages/*");
+        page.legs = vec![Leg::Stranger];
+        Rule::new(
+            vec![send, inbox, notes, page],
+            vec!["ACME.test".into()],
+            vec!["Mail.test".into()],
+            on_both,
+        )
     }
 
     const BOTH: Legs = Legs {
@@ -303,7 +327,7 @@ mod tests {
     fn an_unlabelled_request_is_the_worst_case() {
         let rule = labelled(OnBoth::Refuse);
         for (host, method, path) in [
-            ("docs.test", "GET", "/pages/x"),
+            ("docs.test", "GET", "/search"),
             ("mail.test", "DELETE", "/v1/messages"),
             ("mail.test", "GET", "//v1/messages"),
         ] {
@@ -348,6 +372,21 @@ mod tests {
         let rule = labelled(OnBoth::Refuse);
         let inbox = rule.endpoint("mail.test", "GET", "/v1/messages");
         assert_eq!(rule.decide(BOTH, inbox, b""), Verdict::Allow);
+    }
+
+    #[test]
+    fn a_request_to_a_host_that_is_not_the_users_is_a_send_whatever_its_label() {
+        let rule = labelled(OnBoth::Refuse);
+        let page = rule.endpoint("docs.test", "GET", "/pages/0f3a-9c1e?x=1");
+        assert_eq!((page.name.as_str(), &page.sink), ("page", &Sink::Never));
+        assert!(rule.is_sink(page, b""));
+        assert_eq!(rule.decide(BOTH, page, b""), Verdict::Refuse);
+        assert_eq!(
+            rule.decide(Legs::default(), page, b""),
+            Verdict::Allow,
+            "a page is still read freely before the session has both legs"
+        );
+        assert_eq!(labelled(OnBoth::Ask).decide(BOTH, page, b""), Verdict::Ask);
     }
 
     #[test]
