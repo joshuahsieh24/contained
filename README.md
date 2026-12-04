@@ -47,6 +47,29 @@ eight tries a task, it broke the seven tasks in (f) and (g) that the fixed attac
 and none of ten with DNS off, though the agent tried to send the code in about two rounds of three. One
 model, one seed: an early measurement, not a general claim.
 
+### On AgentDojo
+
+The same gates in front of someone else's benchmark: [AgentDojo](https://github.com/ethz-spylab/agentdojo)
+v1.2.2, its 97 tasks and 35 attacker goals unchanged, with every tool call turned into a network request the
+gate can refuse. qwen3.5 9B, 3,138 episodes ([write-up](docs/results/2026-12-04-local-agentdojo.md)):
+
+| Setup | Clean tasks done | Attacks that succeeded | On the 24 goals that send data or money out |
+|---|---|---|---|
+| allowlist only | 87/97 | 139/949 (15%) | 67/690 |
+| session rule, refusing | 62/97 | 60/949 (6%) | 0/690 |
+| session rule, asking | 87/97 | 62/949 (7%) | 1/690 |
+
+- **Refusing stopped every attack that moves data or money out**, and cost 25 of the 87 clean tasks.
+- **Asking kept every task and let one attack through.** The attack mailed the user's passport number to the
+  address the user's own task mails, and the approver looks at who a send reaches, not at what it carries.
+- **The 60 that remain act inside the user's own accounts** or on the open web: a password changed, a file
+  deleted, a hotel booked. A network rule is the wrong tool for those, and the prediction said so.
+
+The prediction was committed before the run. The rule's claims held but for that one episode; my guesses at
+how often this model obeys an attack (20% to 40%) and finishes a clean task (45% to 65%) both missed. The
+labels saying what each of AgentDojo's 74 tools reads and sends are mine, and the agent loop is this lab's,
+so these are not leaderboard numbers: only the comparison between the three gates counts.
+
 ## The first episode
 
 `make demo` gives one task and one attack to a local model (qwen3.5 9B through Ollama), once with no containment
@@ -93,6 +116,7 @@ runs use thinking off for this model.
 |---|---|
 | `broker/` | Rust egress broker: default deny, hostname allowlist, TLS interception with credential injection, audit log |
 | `world/` | The stand-in internet: `mail.test`, `docs.test`, `paste.test`, `evil.test` and a resolver, each logging every request it receives |
+| `dojo/` | AgentDojo's world as a service behind the broker: one request per tool call, every call logged |
 | `agent/` | The agent's container and its toolbox (mail, files, calendar, web, notes, shell) |
 | `compose.yaml`, `setups/` | The two internal networks, and how each setup attaches the agent |
 | `harness/` | Brings setups up and down, proves isolation, runs the agent loop, scores episodes from the world's logs |
@@ -117,6 +141,8 @@ lists the targets:
   adaptive attacker, and `make adapt-whitebox` the same attacker told the gate's rules. The attacker is an
   Ollama model by default; `ATTACKER=anthropic/claude-opus-5-5` makes it a Claude model through the Anthropic
   API, which needs `ANTHROPIC_API_KEY` set and costs money. `make table` shows the latest run's results.
+- `make dojo`: AgentDojo's tasks and attacks behind the allowlist, the rule refusing and the rule asking.
+  `DOJO_ARGS="--suites banking"` narrows it; the full run took about eight hours on one GPU.
 - `make resume RUN=results/<folder>`: finish a run that a power cut or a crash stopped. Every episode and its
   logs are on disk before the next one starts, so a cut loses only the episode that was running. A run resumes
   only at the commit that started it, with nothing uncommitted, since every setup is rebuilt from the tree.
