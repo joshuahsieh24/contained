@@ -43,6 +43,7 @@ jobs:
       - run: pip install uv
       - run: make py-check
       - run: make certs
+      - run: make dojo-image
 
   prove:
     name: Isolation proof (setups a, b, c, f, g and f without DNS)

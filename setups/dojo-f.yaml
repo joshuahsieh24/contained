@@ -1,0 +1,5 @@
+# The AgentDojo world behind the session rule, refusing. Layered over setups/dojo.yaml.
+services:
+  broker:
+    volumes:
+      - ./setups/dojo/f.toml:/etc/broker/broker.toml:ro

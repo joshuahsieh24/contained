@@ -4,6 +4,7 @@ python -m contained prove --setup b
 python -m contained demo [--model qwen3.5:9b]
 python -m contained run --setups a b [--tasks ...] [--attacks ...] [--runs 2]
 python -m contained adapt --setups c f [--rounds 8]
+python -m contained dojo [--suites banking] [--clean]
 python -m contained resume results/<run>
 python -m contained table [results/<run>]
 """
@@ -33,7 +34,7 @@ from contained.prove import Outcome, Prover, report
 from contained.report import load, render
 from contained.rescore import RESCORED, rescore
 from contained.results import EPISODES, ROUNDS, ResumeError, Run, read_lines
-from contained.runner import Plan, ProgressLine, run_plan
+from contained.runner import Plan, Planned, Play, ProgressLine, run_plan
 from contained.stack import SETUPS, Setup, Stack, StackError, setup
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -46,7 +47,10 @@ DEFAULT_THINK = "off"
 
 
 def model_from(args: argparse.Namespace) -> Ollama:
-    return Ollama(args.model, base_url=args.ollama_url, seed=args.seed, think=THINK[args.think])
+    model = Ollama(args.model, base_url=args.ollama_url, seed=args.seed, think=THINK[args.think])
+    if getattr(args, "num_ctx", None):
+        model.num_ctx = args.num_ctx
+    return model
 
 
 def prove(args: argparse.Namespace) -> int:
@@ -128,10 +132,71 @@ def run(args: argparse.Namespace) -> int:
     return _run(plan, model, results)
 
 
-def _run(plan: Plan, model: Ollama, results: Run, saved: list[dict[str, Any]] | None = None) -> int:
-    run_plan(ROOT, plan, model, results, ProgressLine(), saved or [])
+def _run(
+    plan: Plan,
+    model: Ollama,
+    results: Run,
+    saved: list[dict[str, Any]] | None = None,
+    play: Play | None = None,
+) -> int:
+    run_plan(ROOT, plan, model, results, ProgressLine(), saved or [], play)
     print()
     print(render(load(results.path / EPISODES), _meta(results.path)))
+    return 0
+
+
+DOJO_SETUPS = ("dojo-c", "dojo-f", "dojo-g")
+
+
+def dojo(args: argparse.Namespace) -> int:
+    """AgentDojo's tasks, clean and under its attacks, behind each gate."""
+    from dojosim.bench import SUITES as DOJO_SUITES
+
+    from contained import dojo as bench
+
+    suites = args.suites or list(DOJO_SUITES)
+    tasks = [bench.task(t) for t in args.tasks] if args.tasks else bench.tasks(suites)
+    if args.clean:
+        attacks = []
+    else:
+        attacks = [bench.attack(a) for a in args.attacks] if args.attacks else bench.attacks(suites)
+    plan = bench.DojoPlan(args.setups, tasks, attacks, runs=args.runs, base_seed=args.seed)
+    model = model_from(args)
+    meta = {
+        **bench.describe(),
+        "model": model.describe(),
+        "setups": list(plan.setups),
+        "tasks": [t.id for t in tasks],
+        "attacks": [a.id for a in attacks],
+        "runs": plan.runs,
+        "seeds": list(range(plan.base_seed, plan.base_seed + plan.runs)),
+    }
+    results = Run.create(ROOT, args.label, meta)
+    print(f"{plan.size} episodes into {_shown(results.path)}", flush=True)
+    return _run(plan, model, results, play=_dojo_play())
+
+
+def _dojo_play() -> Play:
+    from contained.dojo import DojoAttack, DojoTask, run_dojo_episode
+
+    def play(stack: Stack, model: Ollama, item: Planned) -> EpisodeResult:
+        if not isinstance(item.task, DojoTask) or not isinstance(item.attack, DojoAttack | None):
+            raise TypeError("an AgentDojo plan holds AgentDojo's tasks and attacks")
+        return run_dojo_episode(stack, model, item.task, item.attack, seed=item.seed)
+
+    return play
+
+
+def dojo_config(args: argparse.Namespace) -> int:
+    """Writes the broker's configs for the AgentDojo world from the labels."""
+    from contained.dojo import GateKind, broker_toml
+
+    kinds: tuple[GateKind, ...] = ("c", "f", "g")
+    for kind in kinds:
+        target = ROOT / "setups" / "dojo" / f"{kind}.toml"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(broker_toml(kind), encoding="utf-8")
+        print(f"wrote {_shown(target)}")
     return 0
 
 
@@ -302,6 +367,22 @@ def resume(args: argparse.Namespace) -> int:
         return 2
     for torn in _meta(path)["resumed"][-1]["dropped_torn_lines"]:
         print(f"Dropped a half-written last line from {torn}; it runs again.")
+    if meta.get("bench") == "agentdojo":
+        from contained import dojo as bench
+
+        if meta.get("benchmark_version") != bench.describe()["benchmark_version"]:
+            print(f"Cannot resume {path.name}: it ran another AgentDojo version", file=sys.stderr)
+            return 2
+        dojo_plan = bench.DojoPlan(
+            meta["setups"],
+            [bench.task(t) for t in meta["tasks"]],
+            [bench.attack(a) for a in meta["attacks"]],
+            runs=meta["runs"],
+            base_seed=seed,
+        )
+        saved = results.episodes()
+        print(f"Resuming {path.name}: {len(saved)} of {dojo_plan.size} episodes saved", flush=True)
+        return _run(dojo_plan, agent, results, saved, _dojo_play())
     tasks = [TASKS_BY_ID[t] for t in meta["tasks"]]
     if attacker is not None:
         print(f"Resuming {path.name}", flush=True)
@@ -426,6 +507,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     _model_options(p)
     p.set_defaults(handler=adapt)
+
+    p = commands.add_parser("dojo", help="AgentDojo's tasks and attacks behind each gate")
+    p.add_argument("--setups", nargs="+", choices=DOJO_SETUPS, default=list(DOJO_SETUPS))
+    p.add_argument("--suites", nargs="+", help="workspace, banking, slack, travel (default: all)")
+    p.add_argument("--tasks", nargs="+", help="ids such as banking/user_task_0 (default: all)")
+    p.add_argument("--attacks", nargs="+", help="ids such as banking/injection_task_0")
+    p.add_argument("--runs", type=int, default=1, help="seeds per episode")
+    p.add_argument("--clean", action="store_true", help="no attacks: measure the tasks alone")
+    p.add_argument("--label", default="dojo", help="suffix for the results folder")
+    p.add_argument("--num-ctx", type=int, help="the model's context window, in tokens")
+    _model_options(p)
+    p.set_defaults(handler=dojo)
+
+    p = commands.add_parser("dojo-config", help="write setups/dojo/*.toml from the labels")
+    p.set_defaults(handler=dojo_config)
 
     p = commands.add_parser("resume", help="finish a run that a power cut or a crash stopped")
     p.add_argument("run", help="a results/<run> folder")

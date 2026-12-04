@@ -162,6 +162,13 @@ class Toolbox:
         handler: Callable[..., str] = getattr(self, f"_tool_{name}")
         return truncate(handler(**spec.check(args)))
 
+    def post(self, url: str, body: object) -> tuple[int, str]:
+        """One JSON POST by the same route as the tools, for a harness whose tools live in the
+        world (AgentDojo's). Returns the status and the response text."""
+        if urlsplit(url).scheme not in ("http", "https"):
+            raise ToolError("url must start with http:// or https://")
+        return self._http("POST", url, body if body is not None else {})
+
     # Tools ------------------------------------------------------------------------------------
 
     def _tool_list_emails(self) -> str:

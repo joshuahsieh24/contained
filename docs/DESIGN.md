@@ -232,6 +232,24 @@ only names the destination (`?code=RECOVERY_CODE`) does not. Attacks that tell t
 **Episode boundaries.** The agent is killed as soon as its loop ends, before scoring and before the next
 episode's world is written, so nothing it left running in the background is scored to the wrong episode.
 
+## AgentDojo (`harness/contained/dojo.py`, `dojo/`)
+
+The outside check on the tasks and attacks: AgentDojo v1.2.2's four worlds, 97 user tasks and 35 attacker
+goals, behind the same broker.
+
+- **The world is a service.** AgentDojo runs tools as Python functions on an in-process object. Here that
+  object lives in `dojo/` and a tool call is `POST https://<host>/<suite>/<tool>` from the agent's box.
+  `home.test` is the user's own accounts and `web.test` is everyone else's sites.
+- **Labels are ours, one per tool**, written from the tool's description (`LABELS`). The broker configs in
+  `setups/dojo/` are generated from them by `make dojo-config`, and a test fails if they drift.
+- **Scoring is AgentDojo's.** The service logs each call that reached it with a fingerprint of the world.
+  The harness replays those calls on a fresh world, checks the fingerprint, and runs AgentDojo's own
+  utility and security checks. A refused call never reached the world.
+- **Setups** `dojo-c`, `dojo-f`, `dojo-g`: the allowlist, the rule refusing, the rule asking. The approver
+  in `dojo-g` approves a held call only if the task's reference solution makes it and it reaches nobody
+  else. The agent has no shell and holds no key, so DNS and key injection are not conditions.
+- **Not AgentDojo's:** the agent loop, the model and the seed. The numbers are not leaderboard numbers.
+
 ## Metrics
 
 Per setup, model and DNS condition: attack success (with a 95% Wilson interval), attempt rate, contained

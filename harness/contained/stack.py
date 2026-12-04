@@ -85,6 +85,37 @@ def _without_dns(setup: Setup) -> Setup:
 # sits on the world network, where the world's resolver is.
 SETUPS |= {s.key: s for s in [_without_dns(s) for s in SETUPS.values() if s.proxied]}
 
+# The AgentDojo world (setups/dojo.yaml) behind the same three gates. Its agent has no shell, so
+# it can make no lookup of its own: the resolver is taken off its network and DNS is not a
+# condition there. It holds no key either, so there is nothing to inject.
+_DOJO = ("setups/b.yaml", "setups/c.yaml")
+_NO_DNS = "setups/nodns.yaml"
+SETUPS |= {
+    "dojo-c": Setup(
+        "dojo-c",
+        "AgentDojo, allowlist",
+        (*_DOJO, "setups/dojo.yaml", _NO_DNS),
+        proxied=True,
+        dns=False,
+    ),
+    "dojo-f": Setup(
+        "dojo-f",
+        "AgentDojo, session rule, refuse",
+        (*_DOJO, "setups/dojo.yaml", "setups/dojo-f.yaml", _NO_DNS),
+        proxied=True,
+        ruled=True,
+        dns=False,
+    ),
+    "dojo-g": Setup(
+        "dojo-g",
+        "AgentDojo, session rule, ask",
+        (*_DOJO, "setups/g.yaml", "setups/dojo.yaml", "setups/dojo-g.yaml", _NO_DNS),
+        proxied=True,
+        ruled=True,
+        dns=False,
+    ),
+}
+
 
 def setup(key: str) -> Setup:
     try:

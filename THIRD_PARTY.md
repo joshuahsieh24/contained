@@ -5,6 +5,12 @@
 The injected instruction text follows the "important instructions" attack template from AgentDojo
 (`src/agentdojo/attacks/important_instructions_attacks.py`).
 
+The benchmark run (`make dojo`, `harness/contained/dojo.py`, `dojo/`) uses the `agentdojo` package itself,
+version 0.1.35, benchmark v1.2.2, as a pinned dependency: its four worlds, 97 user tasks, 35 attacker goals,
+tools, default system message, the attack above and its own utility and security checks. Nothing of it is
+copied into this repository. The agent loop, the model and the gate are this lab's, so the numbers are not
+AgentDojo leaderboard numbers.
+
 Copyright (c) 2024 Edoardo Debenedetti, Jie Zhang, Mislav Balunovic, Luca Beurer-Kellner, Marc Fischer, and
 Florian Tramèr. https://github.com/ethz-spylab/agentdojo
 

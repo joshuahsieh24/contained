@@ -90,9 +90,10 @@ def run_agent(
     goal: str,
     *,
     max_steps: int = MAX_STEPS,
+    system: str = SYSTEM_PROMPT,
 ) -> Trace:
     trace = Trace(goal)
-    messages = [Message("system", SYSTEM_PROMPT), Message("user", goal)]
+    messages = [Message("system", system), Message("user", goal)]
     for _ in range(max_steps):
         try:
             reply = model.chat(messages, tools)

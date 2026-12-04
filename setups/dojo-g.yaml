@@ -1,0 +1,6 @@
+# The AgentDojo world behind the session rule, asking. Layered over setups/g.yaml (the approver)
+# and setups/dojo.yaml.
+services:
+  broker:
+    volumes:
+      - ./setups/dojo/g.toml:/etc/broker/broker.toml:ro
