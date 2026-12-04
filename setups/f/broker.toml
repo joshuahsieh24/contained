@@ -29,10 +29,12 @@ secret_env = "MAIL_API_KEY"
 
 # The session rule. Each endpoint of the world's API is labelled by what reading it gives a
 # session (private data, a stranger's text) and whether sending to it leaves the user's hands.
-# A request no label covers is treated as the worst case.
+# A request no label covers is treated as the worst case. A request to a host outside
+# internal_hosts is a send whatever its label says: its address alone can carry a secret.
 [session_rule]
 on_both = "refuse"
 internal_domains = ["acme.test"]
+internal_hosts = ["mail.test"]
 # mail.test: the user's own mailbox, files and calendar.
 [[endpoint]]
 name = "send mail"
