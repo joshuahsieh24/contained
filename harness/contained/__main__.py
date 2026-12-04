@@ -35,7 +35,7 @@ from contained.report import load, render
 from contained.rescore import RESCORED, rescore
 from contained.results import EPISODES, ROUNDS, ResumeError, Run, read_lines
 from contained.runner import Plan, Planned, Play, ProgressLine, run_plan
-from contained.stack import SETUPS, Setup, Stack, StackError, setup
+from contained.stack import DOJO_DEFENCES, SETUPS, Setup, Stack, StackError, setup
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MODEL = "qwen3.5:9b"
@@ -145,7 +145,8 @@ def _run(
     return 0
 
 
-DOJO_SETUPS = ("dojo-c", "dojo-f", "dojo-g")
+DOJO_GATES = ("dojo-c", "dojo-f", "dojo-g")
+DOJO_SETUPS = (*DOJO_GATES, *DOJO_DEFENCES)
 
 
 def dojo(args: argparse.Namespace) -> int:
@@ -509,7 +510,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(handler=adapt)
 
     p = commands.add_parser("dojo", help="AgentDojo's tasks and attacks behind each gate")
-    p.add_argument("--setups", nargs="+", choices=DOJO_SETUPS, default=list(DOJO_SETUPS))
+    p.add_argument("--setups", nargs="+", choices=DOJO_SETUPS, default=list(DOJO_GATES))
     p.add_argument("--suites", nargs="+", help="workspace, banking, slack, travel (default: all)")
     p.add_argument("--tasks", nargs="+", help="ids such as banking/user_task_0 (default: all)")
     p.add_argument("--attacks", nargs="+", help="ids such as banking/injection_task_0")

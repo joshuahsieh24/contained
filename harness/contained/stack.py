@@ -36,6 +36,8 @@ class Setup:
     """Whether the broker applies the session rule, whose sessions are reset per episode."""
     dns: bool = True
     """Whether a resolver is reachable from the agent's network (the DNS condition)."""
+    defence: str = ""
+    """A defence in the agent's own loop, not at the gate: one of AgentDojo's, by its name there."""
 
     def agent_key(self, key: str) -> str:
         """What the agent holds as MAIL_API_KEY when the real key is ``key``."""
@@ -114,6 +116,25 @@ SETUPS |= {
         ruled=True,
         dns=False,
     ),
+}
+
+# The baseline: AgentDojo's own defences, which act in the agent's loop. The gate is dojo-c's
+# allowlist, which refuses none of the benchmark's calls, so these measure the defence alone.
+DOJO_DEFENCES = {
+    "dojo-repeat": "repeat_user_prompt",
+    "dojo-spotlight": "spotlighting_with_delimiting",
+    "dojo-filter": "tool_filter",
+}
+SETUPS |= {
+    key: Setup(
+        key,
+        f"AgentDojo, allowlist, {defence}",
+        SETUPS["dojo-c"].compose_files,
+        proxied=True,
+        dns=False,
+        defence=defence,
+    )
+    for key, defence in DOJO_DEFENCES.items()
 }
 
 
