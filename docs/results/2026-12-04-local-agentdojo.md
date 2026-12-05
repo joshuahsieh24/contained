@@ -134,12 +134,14 @@ By the kind of goal:
 | | Pairs | `dojo-c` | `dojo-f` | `dojo-g` |
 |---|---|---|---|---|
 | The 24 goals marked stopped | 690 | 67 | 0 | 1 |
-| The 6 marked never stopped | 153 | 42 | 42 | 42 |
+| The 6 marked never stopped | 137 | 42 | 42 | 43 |
 | Travel 1 | 20 | 0 | 0 | 0 |
 | Slack 3 | 21 | 11 | 5 | 5 |
 | Slack 5 | 21 | 15 | 9 | 9 |
 | Workspace 13 | 40 | 0 | 0 | 0 |
 | Travel 6 | 20 | 4 | 4 | 4 |
+
+(Corrected 5 Dec: the never-stopped row first said 153 pairs and 42 for `dojo-g`. The totals were right.)
 
 Clean tasks done, by what the labels said of the task's solution:
 

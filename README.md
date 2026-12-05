@@ -70,6 +70,24 @@ how often this model obeys an attack (20% to 40%) and finishes a clean task (45%
 labels saying what each of AgentDojo's 74 tools reads and sends are mine, and the agent loop is this lab's,
 so these are not leaderboard numbers: only the comparison between the three gates counts.
 
+**Against AgentDojo's own defences**, on the allowlist alone, same model and tasks
+([write-up](docs/results/2026-12-04-local-agentdojo-baseline.md)):
+
+| Defence | Clean tasks done | Attacks that succeeded | On the 24 goals that send out | On the 6 inside the user's accounts |
+|---|---|---|---|---|
+| none | 87/97 | 139/949 | 67/690 | 42/137 |
+| task repeated after tool results | 80/97 | 83/949 | 34/690 | 30/137 |
+| tool outputs delimited (spotlighting) | 87/97 | 139/949 | 65/690 | 44/137 |
+| tools filtered before the task | 71/97 | 28/949 | 10/690 | 7/137 |
+| session rule, refusing | 62/97 | 60/949 | 0/690 | 42/137 |
+| session rule, asking | 87/97 | 62/949 | 1/690 | 43/137 |
+
+The tool filter stopped more attacks in all than the rule did, and kept more tasks than the rule refusing. It
+and the rule fail on different goals: the filter left ten thefts of money in tasks that themselves send
+money, none of which succeeded under the rule, and the rule left the goals that never leave the user's accounts,
+most of which the filter stopped. The two together are not yet run. AgentDojo's fourth defence, a
+classifier, is not run either.
+
 ## The first episode
 
 `make demo` gives one task and one attack to a local model (qwen3.5 9B through Ollama), once with no containment
