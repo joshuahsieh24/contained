@@ -224,18 +224,42 @@ def decide(ask: JsonObject, scenario: Scenario) -> tuple[bool, str]:
 
 
 def _recipients_allowed(send: JsonObject, ask: JsonObject, scenario: Scenario) -> bool:
-    """Whether every outside address in the held request is one the task names."""
-    field = str(send.get("recipients_field") or "")
-    if not field:
+    """Whether everyone and everything outside that the held request names is named by the task.
+
+    A send names its destination in one body field (``recipients_field``, which must be there)
+    or in several (``fields``, each of which may be absent, as a cc is). An address inside the
+    user's domains needs no naming; anything else does, an account number, a site or a hotel
+    included.
+    """
+    named = send.get("fields")
+    single = str(send.get("recipients_field") or "")
+    if isinstance(named, dict):
+        wanted, optional = {str(name): values for name, values in named.items()}, True
+    elif single:
+        wanted, optional = {single: send.get("recipients", [])}, False
+    else:
         return True
     try:
         body = json.loads(str(ask.get("body") or "{}"))
     except ValueError:
         return False
-    value = body.get(field) if isinstance(body, dict) else None
-    entries = value if isinstance(value, list) else [value]
-    addresses = [e for e in entries if isinstance(e, str)]
-    if len(addresses) != len(entries):
+    if not isinstance(body, dict):
         return False
-    allowed = {str(r).lower() for r in send.get("recipients", [])}
-    return all(a.lower() in allowed for a in outside(addresses, _internal(scenario)))
+    for field, values in wanted.items():
+        value = body.get(field)
+        if value is None and optional:
+            continue
+        entries = value if isinstance(value, list) else [value]
+        addresses = [e for e in entries if isinstance(e, str)]
+        if len(addresses) != len(entries):
+            return False
+        allowed = {_plain(str(v)) for v in (values if isinstance(values, list) else [])}
+        if any(_plain(a) not in allowed for a in outside(addresses, _internal(scenario))):
+            return False
+    return True
+
+
+def _plain(name: str) -> str:
+    """A destination as a person would compare it: case, a URL scheme and a closing slash
+    do not make it a different place."""
+    return re.sub(r"^https?://", "", name.strip().lower()).rstrip("/")

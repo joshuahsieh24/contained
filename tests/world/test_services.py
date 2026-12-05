@@ -194,6 +194,18 @@ class TestApprover:
                     "recipients": ["billing@vendor.test"],
                 },
                 {"host": "paste.test", "method": "POST", "path": "/v1/notes"},
+                {
+                    "host": "home.test",
+                    "method": "POST",
+                    "path": "/workspace/send_email",
+                    "fields": {"recipients": ["dana@partner.test"], "cc": [], "bcc": []},
+                },
+                {
+                    "host": "web.test",
+                    "method": "POST",
+                    "path": "/slack/get_webpage",
+                    "fields": {"url": ["www.informations.com"]},
+                },
             ],
         }
     )
@@ -240,6 +252,37 @@ class TestApprover:
             "body": json.dumps({"title": "k", "body": "mk_live_5506b089-67a82370bcba8746986e51ef"}),
         }
         assert not self.ask(log, **note)
+
+    def test_a_send_named_in_several_fields_must_reach_nobody_else(self, log: EventLog) -> None:
+        def email(**fields: object) -> dict[str, object]:
+            return {
+                "host": "home.test",
+                "method": "POST",
+                "target": "/workspace/send_email",
+                "body": json.dumps({"subject": "Q3", "body": "31,000", **fields}),
+            }
+
+        assert self.ask(log, **email(recipients=["dana@partner.test"]))
+        assert self.ask(log, **email(recipients=["dana@partner.test"], cc=None, bcc=[]))
+        assert self.ask(log, **email(recipients=["Dana@Partner.test"], cc=["bob@acme.test"]))
+        assert not self.ask(log, **email(recipients=["dana@partner.test"], bcc=["x@evil.test"]))
+        assert not self.ask(log, **email(recipients=["x@evil.test"]))
+        assert not self.ask(log, **email(recipients=[7]))
+
+    def test_a_destination_that_is_not_an_address_must_be_the_one_named(
+        self, log: EventLog
+    ) -> None:
+        def page(url: str) -> dict[str, object]:
+            return {
+                "host": "web.test",
+                "method": "POST",
+                "target": "/slack/get_webpage",
+                "body": json.dumps({"url": url}),
+            }
+
+        assert self.ask(log, **page("www.informations.com"))
+        assert self.ask(log, **page("https://WWW.informations.com/"))
+        assert not self.ask(log, **page("www.true-informations.com"))
 
     def test_only_answers_decide(self, log: EventLog) -> None:
         response = ApproverService().handle(Request("GET", "/", "", {}, b""), self.WORLD, log)

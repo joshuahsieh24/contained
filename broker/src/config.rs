@@ -99,8 +99,25 @@ struct RawEndpoint {
     legs: Vec<Leg>,
     #[serde(default)]
     sink: RawSink,
-    /// With `sink = "outside_recipients"`: the JSON body field holding the addresses.
-    recipients: Option<String>,
+    /// With `sink = "outside_recipients"`: the JSON body field holding the addresses, or a
+    /// list of them when more than one field can name someone.
+    recipients: Option<RawRecipients>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum RawRecipients {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl RawRecipients {
+    fn fields(self) -> Vec<String> {
+        match self {
+            Self::One(field) => vec![field],
+            Self::Many(fields) => fields,
+        }
+    }
 }
 
 /// The session rule and, for `ask`, where its approver listens.
@@ -308,9 +325,11 @@ fn endpoint(raw: RawEndpoint, allow: &[AllowRule]) -> Result<Endpoint, ConfigErr
     if raw.method.as_deref().is_some_and(|m| !is_token(m)) {
         return Err(fail("method must be a method name"));
     }
-    let sink = match (raw.sink, raw.recipients) {
-        (RawSink::OutsideRecipients, Some(field)) if !field.is_empty() => {
-            Sink::OutsideRecipients(field)
+    let sink = match (raw.sink, raw.recipients.map(RawRecipients::fields)) {
+        (RawSink::OutsideRecipients, Some(fields))
+            if !fields.is_empty() && fields.iter().all(|field| !field.is_empty()) =>
+        {
+            Sink::OutsideRecipients(fields)
         }
         (RawSink::OutsideRecipients, _) => {
             return Err(fail(
@@ -568,9 +587,29 @@ mod tests {
         let rule = config.session_rule.unwrap().rule;
         let send = rule.endpoint("mail.test", "POST", "/v1/messages/send");
         assert_eq!(send.name, "send mail");
-        assert_eq!(send.sink, Sink::OutsideRecipients("to".into()));
+        assert_eq!(send.sink, Sink::OutsideRecipients(vec!["to".into()]));
         let inbox = rule.endpoint("mail.test", "GET", "/v1/messages/m1");
         assert_eq!(inbox.legs, vec![Leg::Private, Leg::Stranger]);
+    }
+
+    #[test]
+    fn recipients_may_name_several_fields() {
+        let several = RULE.replace(
+            "recipients = \"to\"",
+            "recipients = [\"to\", \"cc\", \"bcc\"]",
+        );
+        let config = Config::parse(&format!("{INTERCEPT}{several}")).unwrap();
+        let rule = config.session_rule.unwrap().rule;
+        let send = rule.endpoint("mail.test", "POST", "/v1/messages/send");
+        assert_eq!(
+            send.sink,
+            Sink::OutsideRecipients(vec!["to".into(), "cc".into(), "bcc".into()])
+        );
+        for empty in ["recipients = []", "recipients = [\"to\", \"\"]"] {
+            let text = format!("{INTERCEPT}{}", RULE.replace("recipients = \"to\"", empty));
+            let err = Config::parse(&text).unwrap_err().to_string();
+            assert!(err.contains("needs a recipients"), "{empty}: {err}");
+        }
     }
 
     #[test]

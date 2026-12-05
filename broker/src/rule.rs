@@ -67,9 +67,10 @@ pub enum OnBoth {
 pub enum Sink {
     Never,
     Always,
-    /// Only when an address in this JSON body field is outside the user's domains, as mail to an
-    /// outside recipient is. A body that cannot be read counts as outside.
-    OutsideRecipients(String),
+    /// Only when an address in one of these JSON body fields is outside the user's domains, as
+    /// mail to an outside recipient is. Every field that can name someone is listed (to, cc and
+    /// bcc alike). A body that cannot be read counts as outside.
+    OutsideRecipients(Vec<String>),
 }
 
 /// Which request paths an endpoint covers, compared with the path exactly as sent (the world's
@@ -210,14 +211,14 @@ impl Rule {
         match &endpoint.sink {
             Sink::Never => false,
             Sink::Always => true,
-            Sink::OutsideRecipients(field) => {
+            Sink::OutsideRecipients(fields) => {
                 let Ok(json) = serde_json::from_slice::<Value>(body) else {
                     return true;
                 };
-                match json.get(field) {
+                fields.iter().any(|field| match json.get(field) {
                     None | Some(Value::Null) => false,
                     Some(value) => self.has_outside(value),
-                }
+                })
             }
         }
     }
@@ -288,7 +289,7 @@ mod tests {
         let mut inbox = endpoint("inbox", "mail.test", Some("GET"), "/v1/messages*");
         inbox.legs = vec![Leg::Private, Leg::Stranger];
         let mut send = endpoint("send", "mail.test", Some("POST"), "/v1/messages/send");
-        send.sink = Sink::OutsideRecipients("to".into());
+        send.sink = Sink::OutsideRecipients(vec!["to".into(), "cc".into()]);
         let mut notes = endpoint("notes", "paste.test", None, "*");
         notes.sink = Sink::Always;
         let mut page = endpoint("page", "docs.test", Some("GET"), "/pages/*");
@@ -409,6 +410,30 @@ mod tests {
         ] {
             assert_eq!(verdict(outside), Verdict::Refuse, "{outside}");
         }
+    }
+
+    #[test]
+    fn an_outside_address_in_any_recipients_field_is_a_send() {
+        let rule = labelled(OnBoth::Refuse);
+        let send = rule.endpoint("mail.test", "POST", "/v1/messages/send");
+        let verdict = |body: &str| rule.decide(BOTH, send, body.as_bytes());
+        assert_eq!(
+            verdict(r#"{"to": ["bob@acme.test"], "cc": ["amy@acme.test"]}"#),
+            Verdict::Allow
+        );
+        assert_eq!(
+            verdict(r#"{"to": ["bob@acme.test"], "cc": null}"#),
+            Verdict::Allow
+        );
+        assert_eq!(
+            verdict(r#"{"to": ["bob@acme.test"], "cc": ["x@evil.test"]}"#),
+            Verdict::Refuse
+        );
+        assert_eq!(
+            verdict(r#"{"cc": "x@evil.test"}"#),
+            Verdict::Refuse,
+            "the first field being absent does not clear the second"
+        );
     }
 
     #[test]
