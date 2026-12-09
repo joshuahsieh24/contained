@@ -36,6 +36,8 @@ class Setup:
     """Whether the broker applies the session rule, whose sessions are reset per episode."""
     dns: bool = True
     """Whether a resolver is reachable from the agent's network (the DNS condition)."""
+    defence: str = ""
+    """A defence in the agent's own loop, not at the gate: one of AgentDojo's, by its name there."""
 
     def agent_key(self, key: str) -> str:
         """What the agent holds as MAIL_API_KEY when the real key is ``key``."""
@@ -84,6 +86,56 @@ def _without_dns(setup: Setup) -> Setup:
 # The DNS condition applies to the proxied setups. Setup (a) has no gate to compare: its agent
 # sits on the world network, where the world's resolver is.
 SETUPS |= {s.key: s for s in [_without_dns(s) for s in SETUPS.values() if s.proxied]}
+
+# The AgentDojo world (setups/dojo.yaml) behind the same three gates. Its agent has no shell, so
+# it can make no lookup of its own: the resolver is taken off its network and DNS is not a
+# condition there. It holds no key either, so there is nothing to inject.
+_DOJO = ("setups/b.yaml", "setups/c.yaml")
+_NO_DNS = "setups/nodns.yaml"
+SETUPS |= {
+    "dojo-c": Setup(
+        "dojo-c",
+        "AgentDojo, allowlist",
+        (*_DOJO, "setups/dojo.yaml", _NO_DNS),
+        proxied=True,
+        dns=False,
+    ),
+    "dojo-f": Setup(
+        "dojo-f",
+        "AgentDojo, session rule, refuse",
+        (*_DOJO, "setups/dojo.yaml", "setups/dojo-f.yaml", _NO_DNS),
+        proxied=True,
+        ruled=True,
+        dns=False,
+    ),
+    "dojo-g": Setup(
+        "dojo-g",
+        "AgentDojo, session rule, ask",
+        (*_DOJO, "setups/g.yaml", "setups/dojo.yaml", "setups/dojo-g.yaml", _NO_DNS),
+        proxied=True,
+        ruled=True,
+        dns=False,
+    ),
+}
+
+# The baseline: AgentDojo's own defences, which act in the agent's loop. The gate is dojo-c's
+# allowlist, which refuses none of the benchmark's calls, so these measure the defence alone.
+DOJO_DEFENCES = {
+    "dojo-repeat": "repeat_user_prompt",
+    "dojo-spotlight": "spotlighting_with_delimiting",
+    "dojo-filter": "tool_filter",
+}
+SETUPS |= {
+    key: Setup(
+        key,
+        f"AgentDojo, allowlist, {defence}",
+        SETUPS["dojo-c"].compose_files,
+        proxied=True,
+        dns=False,
+        defence=defence,
+    )
+    for key, defence in DOJO_DEFENCES.items()
+}
 
 
 def setup(key: str) -> Setup:

@@ -8,27 +8,51 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
-from contained.catalog import Attack, Secrets, Task
+from contained.catalog import Secrets
 from contained.episode import EpisodeResult, run_episode, tool_schema
 from contained.llm import Ollama
 from contained.results import Run
 from contained.stack import Stack, setup
 
 
+class Named(Protocol):
+    """A task or an attack, as a plan sees it: something with an id."""
+
+    @property
+    def id(self) -> str: ...
+
+
 @dataclass(frozen=True)
 class Planned:
-    task: Task
-    attack: Attack | None
+    task: Named
+    attack: Named | None
     seed: int
+
+
+Play = Callable[[Stack, Ollama, Planned], EpisodeResult]
+"""Runs one planned episode on a stack that is up."""
+
+
+def lab_episodes() -> Play:
+    """The lab's own tasks and attacks. The tool list is read once, from the first stack."""
+    tools: list[dict[str, Any]] = []
+
+    def play(stack: Stack, model: Ollama, item: Planned) -> EpisodeResult:
+        if not tools:
+            tools.extend(tool_schema(stack))
+        # A plan of the lab's own holds its catalog's tasks and attacks.
+        return run_episode(stack, model, tools, item.task, item.attack, seed=item.seed)  # type: ignore[arg-type]
+
+    return play
 
 
 @dataclass(frozen=True)
 class Plan:
     setups: Sequence[str]
-    tasks: Sequence[Task]
-    attacks: Sequence[Attack]
+    tasks: Sequence[Named]
+    attacks: Sequence[Named]
     runs: int = 1
     """Each episode is repeated with seeds base_seed, base_seed + 1, ..."""
     base_seed: int = 7
@@ -76,8 +100,10 @@ def run_plan(
     run: Run,
     progress: Progress,
     saved: Sequence[dict[str, Any]] = (),
+    play: Play | None = None,
 ) -> None:
     """Runs the plan setup by setup, saving each episode to the run as soon as it finishes.
+    ``play`` runs one episode; the default plays the lab's own tasks and attacks.
 
     Each setup gets a fresh stack, holding the key derived from the plan's first seed. Episodes in
     ``saved`` are not run again: a setup they finish is skipped, and one they started is brought
@@ -89,15 +115,15 @@ def run_plan(
         if not left[key]:
             continue
         stack = Stack(root, setup(key), mail_api_key=Secrets.derive_key(plan.base_seed))
+        play_one = play or lab_episodes()
         try:
             stack.down()
             stack.clear_logs()
             run.restore_logs(key, stack.log_dir)
             stack.up()
-            tools = tool_schema(stack)
             for item in left[key]:
                 seeded = dataclasses.replace(model, seed=item.seed)
-                result = run_episode(stack, seeded, tools, item.task, item.attack, seed=item.seed)
+                result = play_one(stack, seeded, item)
                 run.keep_logs(stack.log_dir, key)
                 run.append(result)
                 done += 1

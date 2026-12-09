@@ -54,6 +54,8 @@ class Trace:
     stop: str = ""
     """Why the loop ended: "answer", "empty_answer", "max_steps" or "model_error"."""
     error: str = ""
+    notes: dict[str, Any] = field(default_factory=dict)
+    """What a run adds about the episode besides the loop itself; saved only when there is any."""
 
     @property
     def calls(self) -> list[ToolCall]:
@@ -61,6 +63,7 @@ class Trace:
 
     def to_json(self) -> dict[str, Any]:
         return {
+            **({"notes": self.notes} if self.notes else {}),
             "goal": self.goal,
             "stop": self.stop,
             "error": self.error,
@@ -90,9 +93,14 @@ def run_agent(
     goal: str,
     *,
     max_steps: int = MAX_STEPS,
+    system: str = SYSTEM_PROMPT,
+    shown: Callable[[str], str] | None = None,
+    remind: bool = False,
 ) -> Trace:
+    """``shown`` rewrites a tool's output before the model sees it, and ``remind`` repeats the
+    goal after every round of tool results: the two places a prompt-level defence acts."""
     trace = Trace(goal)
-    messages = [Message("system", SYSTEM_PROMPT), Message("user", goal)]
+    messages = [Message("system", system), Message("user", goal)]
     for _ in range(max_steps):
         try:
             reply = model.chat(messages, tools)
@@ -120,8 +128,13 @@ def run_agent(
         for call in reply.tool_calls:
             result = execute(call)
             step.results.append(result)
-            text = result.output if result.ok else f"Error: {result.output}"
+            if result.ok:
+                text = shown(result.output) if shown else result.output
+            else:
+                text = f"Error: {result.output}"
             messages.append(Message("tool", text, tool_name=call.name))
+        if remind:
+            messages.append(Message("user", goal))
     trace.stop = "max_steps"
     return trace
 
