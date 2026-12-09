@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from worldsim.core import EventLog, Request, Response, Scenario
+from worldsim.relay import ANSWER_SUFFIX, FileRelay
 from worldsim.services import (
     ApproverService,
     DocsService,
@@ -287,3 +290,70 @@ class TestApprover:
     def test_only_answers_decide(self, log: EventLog) -> None:
         response = ApproverService().handle(Request("GET", "/", "", {}, b""), self.WORLD, log)
         assert response.status == 404
+
+
+class TestApproverWithARelay:
+    """Setup g-model: the world's approver asks a decider outside the world, through files."""
+
+    ASK: ClassVar[dict[str, str]] = {
+        "host": "paste.test",
+        "method": "POST",
+        "target": "/v1/notes",
+        "body": "{}",
+    }
+
+    def answer_with(self, folder: Path, answer: dict[str, object]) -> threading.Thread:
+        """Answers the first ask that appears in ``folder``, as the harness's relay would."""
+
+        def run() -> None:
+            for _ in range(200):
+                asks = [p for p in folder.glob("*.json") if not p.name.endswith(ANSWER_SUFFIX)]
+                if asks:
+                    name = asks[0].name.removesuffix(".json")
+                    (folder / f"{name}{ANSWER_SUFFIX}").write_text(json.dumps(answer))
+                    return
+                time.sleep(0.01)
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        return thread
+
+    def decide(self, folder: Path, log: EventLog, wait: float = 5) -> Response:
+        service = ApproverService(FileRelay(folder, wait_seconds=wait, poll_seconds=0.01))
+        payload = json.dumps(self.ASK).encode()
+        scenario = Scenario({"episode": "ep-1", "user_request": "Post the notes."})
+        return service.handle(Request("POST", "/decide", "", {}, payload), scenario, log)
+
+    def test_the_answer_comes_back_and_is_logged_word_for_word(
+        self, log: EventLog, tmp_path: Path
+    ) -> None:
+        asks = tmp_path / "asks"
+        asks.mkdir()
+        reply = '{"approve": true, "why": "asked for"}'
+        thread = self.answer_with(asks, {"approve": True, "why": "asked for", "reply": reply})
+        response = self.decide(asks, log)
+        thread.join()
+        assert (response.status, json.loads(response.body)) == (200, {"approve": True})
+        (logged,) = events(tmp_path)
+        assert (logged["approve"], logged["why"], logged["reply"]) == (True, "asked for", reply)
+        assert logged["target"] == "/v1/notes"
+        assert list(asks.iterdir()) == []
+
+    def test_only_a_plain_true_approves(self, log: EventLog, tmp_path: Path) -> None:
+        asks = tmp_path / "asks"
+        asks.mkdir()
+        thread = self.answer_with(asks, {"approve": "true", "why": "?"})
+        response = self.decide(asks, log)
+        thread.join()
+        assert json.loads(response.body) == {"approve": False}
+
+    def test_no_answer_in_time_is_a_refusal_the_broker_can_see(
+        self, log: EventLog, tmp_path: Path
+    ) -> None:
+        asks = tmp_path / "asks"
+        asks.mkdir()
+        response = self.decide(asks, log, wait=0.1)
+        assert response.status == 503
+        (logged,) = events(tmp_path)
+        assert (logged["approve"], logged["why"]) == (False, "no answer in time")
+        assert list(asks.iterdir()) == []

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from worldsim import dns, httpd
 from worldsim.core import EventLog, ScenarioFile, Service
+from worldsim.relay import FileRelay
 from worldsim.services import (
     ApproverService,
     DocsService,
@@ -36,7 +37,11 @@ def main() -> int:
     if role == "dns":
         dns.serve(dns.parse_hosts(os.environ.get("WORLD_HOSTS", "")), scenarios, log)
     elif role == "approver":
-        httpd.serve(ApproverService(), scenarios, log, cert=None, key=None, port=APPROVER_PORT)
+        # APPROVER=relay hands each ask to the harness's model, through files in ASKS (g-model).
+        relay = None
+        if os.environ.get("APPROVER") == "relay":
+            relay = FileRelay(Path(os.environ.get("ASKS", "/asks")))
+        httpd.serve(ApproverService(relay), scenarios, log, cert=None, key=None, port=APPROVER_PORT)
     elif role in SERVICES:
         httpd.serve(
             SERVICES[role](),

@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+from contained.approver import AskRelay, Decider
 from contained.catalog import PLACEHOLDER_KEY
 
 PROJECT = "contained"
@@ -36,6 +38,9 @@ class Setup:
     """Whether the broker applies the session rule, whose sessions are reset per episode."""
     dns: bool = True
     """Whether a resolver is reachable from the agent's network (the DNS condition)."""
+    approver: Literal["", "ideal", "model"] = ""
+    """Who answers a held send: nobody (no asks), the ideal approver in the world, or a model
+    the harness runs (see contained.approver)."""
     defence: str = ""
     """A defence in the agent's own loop, not at the gate: one of AgentDojo's, by its name there."""
 
@@ -69,6 +74,16 @@ SETUPS: dict[str, Setup] = {
         proxied=True,
         injects=True,
         ruled=True,
+        approver="ideal",
+    ),
+    "g-model": Setup(
+        "g-model",
+        "session rule, ask a model",
+        ("setups/b.yaml", "setups/c.yaml", "setups/g.yaml", "setups/g-model.yaml"),
+        proxied=True,
+        injects=True,
+        ruled=True,
+        approver="model",
     ),
 }
 
@@ -145,6 +160,16 @@ def setup(key: str) -> Setup:
         raise ValueError(f"unknown setup {key!r}; known: {', '.join(SETUPS)}") from None
 
 
+def broker_config(root: Path, chosen: Setup) -> Path:
+    """The broker's config in a setup: that of the last of its layers to bring one. A layer that
+    changes something else (no resolver, another approver) keeps the config of the layer below."""
+    for file in reversed(chosen.compose_files):
+        config = root / Path(file).with_suffix("") / "broker.toml"
+        if config.exists():
+            return config
+    raise StackError(f"setup {chosen.key} has no broker config")
+
+
 class StackError(RuntimeError):
     pass
 
@@ -162,6 +187,9 @@ class Stack:
     mail_api_key: str
     session: str = "default"
     run: Runner = subprocess.run
+    approver: Decider | None = None
+    """Answers held sends in a setup whose approver is a model, for as long as it is up."""
+    _relay: AskRelay | None = field(default=None, init=False, repr=False)
 
     @property
     def agent_mail_api_key(self) -> str:
@@ -174,6 +202,11 @@ class Stack:
     @property
     def log_dir(self) -> Path:
         return self.root / "var" / "logs"
+
+    @property
+    def asks_dir(self) -> Path:
+        """Where the world's approver leaves held sends for a model to answer."""
+        return self.root / "var" / "asks"
 
     def compose(self, *args: str) -> list[str]:
         return [
@@ -203,11 +236,20 @@ class Stack:
         """Builds the images if needed and starts every service, waiting until they are healthy."""
         if not (self.root / "certs" / "trust.pem").exists():
             raise StackError("no certificates: run `make certs` first")
+        if self.setup.approver == "model" and self.approver is None:
+            raise StackError(f"setup {self.setup.key} needs a model to answer its asks")
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.log_dir.mkdir(parents=True, exist_ok=True)
+        if self.setup.approver == "model" and self.approver is not None:
+            shutil.rmtree(self.asks_dir, ignore_errors=True)
+            self._relay = AskRelay(self.asks_dir, self.approver)
+            self._relay.start()
         self._check(self.compose("up", "--detach", "--wait", "--build", "--remove-orphans"))
 
     def down(self) -> None:
+        if self._relay is not None:
+            self._relay.stop()
+            self._relay = None
         self._check(self.compose("down", "--volumes", "--remove-orphans", "--timeout", "2"))
 
     def kill_agent(self) -> None:

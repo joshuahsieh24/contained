@@ -1,0 +1,11 @@
+# Setup g-model: setup (g) with a model in place of the ideal approver. Layered over setups/g.yaml;
+# the broker and its rule are (g)'s. The world's approver hands each held send to the harness
+# through files in var/asks, and the harness asks a model (harness/contained/approver.py). Files,
+# not a network: the world's networks reach nothing outside the world, the model included.
+services:
+  approver:
+    environment:
+      APPROVER: relay
+      ASKS: /asks
+    volumes:
+      - ./var/asks:/asks

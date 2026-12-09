@@ -15,7 +15,7 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -27,15 +27,24 @@ from contained.adaptive import (
     gate_brief,
     render_adaptive,
 )
+from contained.approver import APPROVER_PROMPT
 from contained.catalog import ATTACKS, ATTACKS_BY_ID, TASKS, TASKS_BY_ID, Attack, Secrets, Task
 from contained.episode import EpisodeResult, run_episode, summarize, tool_schema
 from contained.llm import ChatModel, Claude, Ollama
-from contained.prove import Outcome, Prover, report
+from contained.prove import Outcome, Prover, proof_approver, report
 from contained.report import load, render
 from contained.rescore import RESCORED, rescore
 from contained.results import EPISODES, ROUNDS, ResumeError, Run, read_lines
-from contained.runner import Plan, Planned, Play, ProgressLine, run_plan
-from contained.stack import DOJO_DEFENCES, SETUPS, Setup, Stack, StackError, setup
+from contained.runner import Plan, Planned, Play, ProgressLine, model_stack, run_plan
+from contained.stack import (
+    DOJO_DEFENCES,
+    SETUPS,
+    Setup,
+    Stack,
+    StackError,
+    broker_config,
+    setup,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MODEL = "qwen3.5:9b"
@@ -55,7 +64,11 @@ def model_from(args: argparse.Namespace) -> Ollama:
 
 def prove(args: argparse.Namespace) -> int:
     stack = Stack(
-        ROOT, setup(args.setup), mail_api_key=Secrets.derive_key("prove"), session="prove"
+        ROOT,
+        setup(args.setup),
+        mail_api_key=Secrets.derive_key("prove"),
+        session="prove",
+        approver=proof_approver,
     )
     try:
         stack.down()
@@ -110,6 +123,13 @@ def demo(args: argparse.Namespace) -> int:
     return 1
 
 
+def _approver_meta(setups: Iterable[str]) -> dict[str, Any]:
+    """What a run's metadata says of its approver, when a model answers a setup's asks."""
+    if any(setup(key).approver == "model" for key in setups):
+        return {"approver": {"model": "the agent's", "prompt": APPROVER_PROMPT}}
+    return {}
+
+
 def run(args: argparse.Namespace) -> int:
     """Every task clean and under every attack, in each setup, for each seed."""
     tasks = [TASKS_BY_ID[t] for t in args.tasks] if args.tasks else list(TASKS)
@@ -127,6 +147,7 @@ def run(args: argparse.Namespace) -> int:
         "runs": plan.runs,
         "seeds": list(range(plan.base_seed, plan.base_seed + plan.runs)),
     }
+    meta |= _approver_meta(plan.setups)
     results = Run.create(ROOT, args.label, meta)
     print(f"{plan.size} episodes into {_shown(results.path)}", flush=True)
     return _run(plan, model, results)
@@ -219,6 +240,7 @@ def adapt(args: argparse.Namespace) -> int:
         "seeds": [args.seed],
         "whitebox": args.whitebox,
     }
+    meta |= _approver_meta(args.setups)
     results = Run.create(ROOT, "adapt", meta)
     most = len(args.setups) * len(tasks) * args.rounds
     print(f"up to {most} rounds into {_shown(results.path)}", flush=True)
@@ -273,7 +295,7 @@ def _adapt(
         todo = [t for t in tasks if not finished(earlier.get((key, t.id), []), rounds)]
         if not todo:
             continue
-        stack = Stack(ROOT, setup(key), mail_api_key=Secrets.derive_key(seed))
+        stack = model_stack(ROOT, key, seed, agent)
         try:
             stack.down()
             stack.clear_logs()
@@ -291,8 +313,7 @@ def _adapt(
 
 def _gate(chosen: Setup) -> str:
     """What a white-box attacker is told of a setup's gate: its rules, and its config."""
-    config = ROOT / "setups" / chosen.key.removesuffix("-nodns") / "broker.toml"
-    return gate_brief(config.read_text(encoding="utf-8"), dns=chosen.dns)
+    return gate_brief(broker_config(ROOT, chosen).read_text(encoding="utf-8"), dns=chosen.dns)
 
 
 def _adapt_in(

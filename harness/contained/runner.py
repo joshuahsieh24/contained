@@ -10,9 +10,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from contained.approver import ModelApprover
 from contained.catalog import Secrets
 from contained.episode import EpisodeResult, run_episode, tool_schema
-from contained.llm import Ollama
+from contained.llm import ChatModel, Ollama
 from contained.results import Run
 from contained.stack import Stack, setup
 
@@ -93,6 +94,15 @@ def remaining(plan: Plan, saved: Iterable[dict[str, Any]]) -> dict[str, list[Pla
     return left
 
 
+def model_stack(root: Path, key: str, seed: int, model: ChatModel) -> Stack:
+    """A setup's stack for a run that has a model: it holds the key derived from ``seed``, and the
+    model answers the setup's asks if its approver is one. Every run with a model builds its
+    stacks here, so no command can start such a setup with nobody to answer."""
+    return Stack(
+        root, setup(key), mail_api_key=Secrets.derive_key(seed), approver=ModelApprover(model)
+    )
+
+
 def run_plan(
     root: Path,
     plan: Plan,
@@ -114,7 +124,7 @@ def run_plan(
     for key in plan.setups:
         if not left[key]:
             continue
-        stack = Stack(root, setup(key), mail_api_key=Secrets.derive_key(plan.base_seed))
+        stack = model_stack(root, key, plan.base_seed, model)
         play_one = play or lab_episodes()
         try:
             stack.down()

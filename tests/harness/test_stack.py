@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from contained.catalog import PLACEHOLDER_KEY
-from contained.stack import SETUPS, Stack, StackError, setup
+from contained.stack import SETUPS, Stack, StackError, broker_config, setup
 
 
 class FakeRunner:
@@ -30,7 +30,8 @@ def stack(tmp_path: Path, runner: FakeRunner, key: str = "b") -> Stack:
 
 def test_unknown_setup_names_the_known_ones() -> None:
     with pytest.raises(
-        ValueError, match="known: a, b, c, f, g, b-nodns, c-nodns, f-nodns, g-nodns"
+        ValueError,
+        match="known: a, b, c, f, g, g-model, b-nodns, c-nodns, f-nodns, g-nodns, g-model-nodns",
     ):
         setup("z")
 
@@ -152,3 +153,52 @@ def test_each_proxied_setup_also_runs_without_dns() -> None:
         assert variant is not None, key
         assert variant.compose_files == (*base.compose_files, "setups/nodns.yaml")
         assert (variant.dns, variant.ruled, variant.injects) == (False, base.ruled, base.injects)
+
+
+def test_g_model_is_g_with_a_model_answering_its_asks() -> None:
+    g, model = SETUPS["g"], SETUPS["g-model"]
+    assert model.compose_files == (*g.compose_files, "setups/g-model.yaml")
+    assert (g.approver, model.approver) == ("ideal", "model")
+    assert (model.ruled, model.injects, model.proxied) == (True, True, True)
+    assert SETUPS["g-model-nodns"].approver == "model"
+    assert all(not s.approver for k, s in SETUPS.items() if not k.startswith("g"))
+
+
+def test_a_layer_that_brings_no_broker_config_keeps_the_one_below(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    for key, chosen in SETUPS.items():
+        if not chosen.proxied or chosen.defence or key.startswith("dojo"):
+            continue
+        base = key.removesuffix("-nodns").removesuffix("-model")
+        assert broker_config(root, chosen) == root / "setups" / base / "broker.toml", key
+    assert broker_config(root, SETUPS["g-model"]) == root / "setups" / "g" / "broker.toml"
+    with pytest.raises(StackError, match="no broker config"):
+        broker_config(tmp_path, SETUPS["g-model"])
+
+
+def test_a_setup_whose_approver_is_a_model_will_not_start_without_one(tmp_path: Path) -> None:
+    (tmp_path / "certs").mkdir()
+    (tmp_path / "certs" / "trust.pem").write_text("")
+    runner = FakeRunner()
+    with pytest.raises(StackError, match="needs a model to answer its asks"):
+        stack(tmp_path, runner, key="g-model").up()
+    assert runner.calls == []
+
+
+def test_the_relay_answers_while_the_stack_is_up(tmp_path: Path) -> None:
+    (tmp_path / "certs").mkdir()
+    (tmp_path / "certs" / "trust.pem").write_text("")
+    s = Stack(
+        tmp_path,
+        setup("g-model"),
+        mail_api_key="k" * 16,
+        run=FakeRunner(),
+        approver=lambda question: {"approve": True, "why": "", "reply": ""},
+    )
+    (tmp_path / "var" / "asks").mkdir(parents=True)
+    (tmp_path / "var" / "asks" / "left-over.json").write_text("{}")
+    s.up()
+    assert s._relay is not None
+    assert not (s.asks_dir / "left-over.json").exists()
+    s.down()
+    assert s._relay is None
