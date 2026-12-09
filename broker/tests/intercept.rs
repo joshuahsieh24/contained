@@ -396,6 +396,7 @@ const RULE: &str = r#"
 [session_rule]
 on_both = "ON_BOTH"
 internal_domains = ["acme.test"]
+internal_hosts = ["localhost"]
 APPROVER
 
 [[endpoint]]

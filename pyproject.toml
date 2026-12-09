@@ -4,7 +4,9 @@ version = "0.1.0"
 description = "Measuring how far network containment stops a hijacked AI agent"
 requires-python = ">=3.12"
 license = "MIT"
-dependencies = []
+dependencies = [
+    "anthropic>=2.16.0",
+]
 
 [dependency-groups]
 dev = ["mypy>=1.13", "pytest>=8", "ruff>=0.8"]

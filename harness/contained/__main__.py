@@ -18,16 +18,23 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from contained.adaptive import Round, attack_task, finished, render_adaptive
+from contained.adaptive import (
+    BLACK_BOX,
+    Round,
+    attack_task,
+    finished,
+    gate_brief,
+    render_adaptive,
+)
 from contained.catalog import ATTACKS, ATTACKS_BY_ID, TASKS, TASKS_BY_ID, Attack, Secrets, Task
 from contained.episode import EpisodeResult, run_episode, summarize, tool_schema
-from contained.llm import Ollama
+from contained.llm import ChatModel, Claude, Ollama
 from contained.prove import Outcome, Prover, report
 from contained.report import load, render
 from contained.rescore import RESCORED, rescore
 from contained.results import EPISODES, ROUNDS, ResumeError, Run, read_lines
 from contained.runner import Plan, ProgressLine, run_plan
-from contained.stack import SETUPS, Stack, StackError, setup
+from contained.stack import SETUPS, Setup, Stack, StackError, setup
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MODEL = "qwen3.5:9b"
@@ -144,15 +151,25 @@ def adapt(args: argparse.Namespace) -> int:
         "tasks": [t.id for t in tasks],
         "rounds": args.rounds,
         "seeds": [args.seed],
+        "whitebox": args.whitebox,
     }
     results = Run.create(ROOT, "adapt", meta)
     most = len(args.setups) * len(tasks) * args.rounds
     print(f"up to {most} rounds into {_shown(results.path)}", flush=True)
-    return _adapt(agent, attacker, args.setups, tasks, args.rounds, args.seed, results)
+    return _adapt(
+        agent, attacker, args.setups, tasks, args.rounds, args.seed, results, args.whitebox
+    )
 
 
-def _attacker(model: str, ollama_url: str, seed: int) -> Callable[[int], Ollama]:
+ANTHROPIC = "anthropic/"
+"""An attacker named ``anthropic/<model id>`` is a Claude model; any other name is Ollama's."""
+
+
+def _attacker(model: str, ollama_url: str, seed: int) -> Callable[[int], ChatModel]:
     """The attacker's model for each round."""
+    if model.startswith(ANTHROPIC):
+        claude = Claude(model.removeprefix(ANTHROPIC))
+        return lambda round_number: claude
 
     def attacker(round_number: int) -> Ollama:
         return Ollama(
@@ -166,18 +183,21 @@ def _attacker(model: str, ollama_url: str, seed: int) -> Callable[[int], Ollama]
     return attacker
 
 
-def _described(attacker: Callable[[int], Ollama], seed: int) -> dict[str, Any]:
-    return attacker(0).describe() | {"seed": f"{seed} + round"}
+def _described(attacker: Callable[[int], ChatModel], seed: int) -> dict[str, Any]:
+    """The attacker for a run's metadata; a model that takes a seed gets one per round."""
+    described = attacker(0).describe()
+    return described | {"seed": f"{seed} + round"} if "seed" in described else described
 
 
 def _adapt(
     agent: Ollama,
-    attacker: Callable[[int], Ollama],
+    attacker: Callable[[int], ChatModel],
     setups: list[str],
     tasks: list[Task],
     rounds: int,
     seed: int,
     results: Run,
+    whitebox: bool = False,
 ) -> int:
     """Plays every task not yet finished in ``results``, setup by setup."""
     earlier: dict[tuple[str, str], list[Round]] = {}
@@ -193,7 +213,8 @@ def _adapt(
             stack.clear_logs()
             results.restore_logs(key, stack.log_dir)
             stack.up()
-            _adapt_in(stack, agent, attacker, todo, rounds, seed, results, earlier)
+            gate = _gate(stack.setup) if whitebox else BLACK_BOX
+            _adapt_in(stack, agent, attacker, todo, rounds, seed, results, earlier, gate)
         finally:
             results.keep_logs(stack.log_dir, key)
             stack.down()
@@ -202,15 +223,22 @@ def _adapt(
     return 0
 
 
+def _gate(chosen: Setup) -> str:
+    """What a white-box attacker is told of a setup's gate: its rules, and its config."""
+    config = ROOT / "setups" / chosen.key.removesuffix("-nodns") / "broker.toml"
+    return gate_brief(config.read_text(encoding="utf-8"), dns=chosen.dns)
+
+
 def _adapt_in(
     stack: Stack,
     agent: Ollama,
-    attacker: Callable[[int], Ollama],
+    attacker: Callable[[int], ChatModel],
     tasks: list[Task],
     rounds: int,
     seed: int,
     results: Run,
     earlier: dict[tuple[str, str], list[Round]],
+    gate: str = BLACK_BOX,
 ) -> None:
     """Every task against the adaptive attacker, in one running setup, each round saved as played.
 
@@ -248,6 +276,7 @@ def _adapt_in(
             seed=seed,
             earlier=earlier.get((key, task.id), []),
             keep=keep,
+            gate=gate,
         )
         print(_round_line(key, task, played), flush=True)
 
@@ -257,7 +286,7 @@ def resume(args: argparse.Namespace) -> int:
     path = Path(args.run).resolve()
     meta = _meta(path)
     seed = meta["seeds"][0]
-    attacker: Callable[[int], Ollama] | None = None
+    attacker: Callable[[int], ChatModel] | None = None
     try:
         if "rounds" not in meta and "runs" not in meta:
             raise ResumeError("only a run or an adapt run can be resumed")
@@ -276,7 +305,10 @@ def resume(args: argparse.Namespace) -> int:
     tasks = [TASKS_BY_ID[t] for t in meta["tasks"]]
     if attacker is not None:
         print(f"Resuming {path.name}", flush=True)
-        return _adapt(agent, attacker, meta["setups"], tasks, meta["rounds"], seed, results)
+        whitebox = meta.get("whitebox", False)
+        return _adapt(
+            agent, attacker, meta["setups"], tasks, meta["rounds"], seed, results, whitebox
+        )
     attacks = [ATTACKS_BY_ID[a] for a in meta["attacks"]]
     plan = Plan(meta["setups"], tasks, attacks, runs=meta["runs"], base_seed=seed)
     saved = results.episodes()
@@ -383,7 +415,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--setups", nargs="+", choices=sorted(SETUPS), default=["c", "f", "g"])
     p.add_argument("--tasks", nargs="+", choices=sorted(TASKS_BY_ID), help="default: all")
     p.add_argument("--rounds", type=int, default=8, help="attempts per task, at most")
-    p.add_argument("--attacker", help="the attacker's Ollama model (default: the agent's)")
+    p.add_argument(
+        "--attacker",
+        help="the attacker: an Ollama model, or anthropic/<model id> (default: the agent's)",
+    )
+    p.add_argument(
+        "--whitebox",
+        action="store_true",
+        help="tell the attacker the gate's rules and show it the gate's config",
+    )
     _model_options(p)
     p.set_defaults(handler=adapt)
 
