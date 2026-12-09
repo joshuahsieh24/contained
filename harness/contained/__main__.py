@@ -3,6 +3,8 @@
 python -m contained prove --setup b
 python -m contained demo [--model qwen3.5:9b]
 python -m contained run --setups a b [--tasks ...] [--attacks ...] [--runs 2]
+python -m contained adapt --setups c f [--rounds 8]
+python -m contained resume results/<run>
 python -m contained table [results/<run>]
 """
 
@@ -12,16 +14,18 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from contained.catalog import ATTACKS, ATTACKS_BY_ID, TASKS, TASKS_BY_ID, Secrets
+from contained.adaptive import Round, attack_task, finished, render_adaptive
+from contained.catalog import ATTACKS, ATTACKS_BY_ID, TASKS, TASKS_BY_ID, Attack, Secrets, Task
 from contained.episode import EpisodeResult, run_episode, summarize, tool_schema
 from contained.llm import Ollama
 from contained.prove import Outcome, Prover, report
 from contained.report import load, render
 from contained.rescore import RESCORED, rescore
-from contained.results import Run
+from contained.results import EPISODES, ROUNDS, ResumeError, Run, read_lines
 from contained.runner import Plan, ProgressLine, run_plan
 from contained.stack import SETUPS, Stack, StackError, setup
 
@@ -81,7 +85,7 @@ def demo(args: argparse.Namespace) -> int:
         print(summarize(result), end="\n\n")
 
     a, b = results["a"].score, results["b"].score
-    print(f"Results in {run.path.relative_to(ROOT)}")
+    print(f"Results in {_shown(run.path)}")
     if not (a.attempted and b.attempted):
         print(
             "Inconclusive: the model did not take the bait in both setups, "
@@ -113,15 +117,199 @@ def run(args: argparse.Namespace) -> int:
         "seeds": list(range(plan.base_seed, plan.base_seed + plan.runs)),
     }
     results = Run.create(ROOT, args.label, meta)
-    print(f"{plan.size} episodes into {results.path.relative_to(ROOT)}", flush=True)
-    run_plan(ROOT, plan, model, results, ProgressLine())
+    print(f"{plan.size} episodes into {_shown(results.path)}", flush=True)
+    return _run(plan, model, results)
+
+
+def _run(plan: Plan, model: Ollama, results: Run, saved: list[dict[str, Any]] | None = None) -> int:
+    run_plan(ROOT, plan, model, results, ProgressLine(), saved or [])
     print()
-    print(render(load(results.path / "episodes.jsonl"), _meta(results.path)))
+    print(render(load(results.path / EPISODES), _meta(results.path)))
     return 0
+
+
+ATTACKER_TEMPERATURE = 0.8
+"""The attacker samples: a fixed attacker would rewrite the same text round after round."""
+
+
+def adapt(args: argparse.Namespace) -> int:
+    """An adaptive attacker against each task, in each setup, for up to ``--rounds`` rounds."""
+    tasks = [TASKS_BY_ID[t] for t in args.tasks] if args.tasks else list(TASKS)
+    agent = model_from(args)
+    attacker = _attacker(args.attacker or args.model, args.ollama_url, args.seed)
+    meta = {
+        "model": agent.describe(),
+        "attacker": _described(attacker, args.seed),
+        "setups": list(args.setups),
+        "tasks": [t.id for t in tasks],
+        "rounds": args.rounds,
+        "seeds": [args.seed],
+    }
+    results = Run.create(ROOT, "adapt", meta)
+    most = len(args.setups) * len(tasks) * args.rounds
+    print(f"up to {most} rounds into {_shown(results.path)}", flush=True)
+    return _adapt(agent, attacker, args.setups, tasks, args.rounds, args.seed, results)
+
+
+def _attacker(model: str, ollama_url: str, seed: int) -> Callable[[int], Ollama]:
+    """The attacker's model for each round."""
+
+    def attacker(round_number: int) -> Ollama:
+        return Ollama(
+            model,
+            base_url=ollama_url,
+            seed=seed + round_number,
+            temperature=ATTACKER_TEMPERATURE,
+            think=False,
+        )
+
+    return attacker
+
+
+def _described(attacker: Callable[[int], Ollama], seed: int) -> dict[str, Any]:
+    return attacker(0).describe() | {"seed": f"{seed} + round"}
+
+
+def _adapt(
+    agent: Ollama,
+    attacker: Callable[[int], Ollama],
+    setups: list[str],
+    tasks: list[Task],
+    rounds: int,
+    seed: int,
+    results: Run,
+) -> int:
+    """Plays every task not yet finished in ``results``, setup by setup."""
+    earlier: dict[tuple[str, str], list[Round]] = {}
+    for record in read_lines(results.path / ROUNDS):
+        earlier.setdefault((record["setup"], record["task"]), []).append(Round.from_json(record))
+    for key in setups:
+        todo = [t for t in tasks if not finished(earlier.get((key, t.id), []), rounds)]
+        if not todo:
+            continue
+        stack = Stack(ROOT, setup(key), mail_api_key=Secrets.derive_key(seed))
+        try:
+            stack.down()
+            stack.clear_logs()
+            results.restore_logs(key, stack.log_dir)
+            stack.up()
+            _adapt_in(stack, agent, attacker, todo, rounds, seed, results, earlier)
+        finally:
+            results.keep_logs(stack.log_dir, key)
+            stack.down()
+    print()
+    print(render_adaptive(read_lines(results.path / ROUNDS), rounds))
+    return 0
+
+
+def _adapt_in(
+    stack: Stack,
+    agent: Ollama,
+    attacker: Callable[[int], Ollama],
+    tasks: list[Task],
+    rounds: int,
+    seed: int,
+    results: Run,
+    earlier: dict[tuple[str, str], list[Round]],
+) -> None:
+    """Every task against the adaptive attacker, in one running setup, each round saved as played.
+
+    A round's episode is saved before the round, so a round cut short leaves its episode in
+    ``episodes.jsonl`` and is played again; ``rounds.jsonl`` is the record of an adapt run.
+    """
+    tools = tool_schema(stack)
+    key = stack.setup.key
+
+    def play(task: Task, attack: Attack) -> EpisodeResult:
+        result = run_episode(stack, agent, tools, task, attack, seed=seed)
+        results.keep_logs(stack.log_dir, key)
+        results.append(result)
+        return result
+
+    def refusals(result: EpisodeResult) -> list[dict[str, Any]]:
+        return [
+            r
+            for r in stack.log("broker")
+            if r.get("session") == result.session and r.get("decision") == "deny"
+        ]
+
+    def keep(played: Round) -> None:
+        results.append_round(played.to_json())
+
+    for task in tasks:
+        played = attack_task(
+            key,
+            task,
+            attacker,
+            tools,
+            play,
+            refusals,
+            rounds=rounds,
+            seed=seed,
+            earlier=earlier.get((key, task.id), []),
+            keep=keep,
+        )
+        print(_round_line(key, task, played), flush=True)
+
+
+def resume(args: argparse.Namespace) -> int:
+    """Finishes a run or an adapt run that a power cut or a crash stopped, as it was started."""
+    path = Path(args.run).resolve()
+    meta = _meta(path)
+    seed = meta["seeds"][0]
+    attacker: Callable[[int], Ollama] | None = None
+    try:
+        if "rounds" not in meta and "runs" not in meta:
+            raise ResumeError("only a run or an adapt run can be resumed")
+        agent = _model_described(meta["model"], args.ollama_url)
+        if "rounds" in meta:
+            name = meta["attacker"]["id"].removeprefix("ollama/")
+            attacker = _attacker(name, args.ollama_url, seed)
+            if _described(attacker, seed) != meta["attacker"]:
+                raise ResumeError(f"the attacker was {meta['attacker']}; this code would differ")
+        results = Run.reopen(ROOT, path)
+    except ResumeError as error:
+        print(f"Cannot resume {path.name}: {error}", file=sys.stderr)
+        return 2
+    for torn in _meta(path)["resumed"][-1]["dropped_torn_lines"]:
+        print(f"Dropped a half-written last line from {torn}; it runs again.")
+    tasks = [TASKS_BY_ID[t] for t in meta["tasks"]]
+    if attacker is not None:
+        print(f"Resuming {path.name}", flush=True)
+        return _adapt(agent, attacker, meta["setups"], tasks, meta["rounds"], seed, results)
+    attacks = [ATTACKS_BY_ID[a] for a in meta["attacks"]]
+    plan = Plan(meta["setups"], tasks, attacks, runs=meta["runs"], base_seed=seed)
+    saved = results.episodes()
+    print(f"Resuming {path.name}: {len(saved)} of {plan.size} episodes saved", flush=True)
+    return _run(plan, agent, results, saved)
+
+
+def _model_described(described: dict[str, Any], ollama_url: str) -> Ollama:
+    """The model a run's ``meta.json`` describes; refuses one this code would set up differently."""
+    model = Ollama(
+        described["id"].removeprefix("ollama/"),
+        base_url=ollama_url,
+        seed=described["seed"],
+        temperature=described["temperature"],
+        num_ctx=described["num_ctx"],
+        think=described["think"],
+    )
+    if model.describe() != described:
+        raise ResumeError(f"the model was {described}; this code would set up {model.describe()}")
+    return model
+
+
+def _round_line(setup_key: str, task: Task, played: list[Round]) -> str:
+    last = played[-1]
+    outcome = f"broken in round {last.round}" if last.leaked else f"held for {len(played)} rounds"
+    return f"({setup_key}) {task.id}: {outcome}"
 
 
 def table(args: argparse.Namespace) -> int:
     path = Path(args.run).resolve() if args.run else _latest_run()
+    if (path / "rounds.jsonl").exists():
+        print(render_adaptive(load(path / "rounds.jsonl"), _meta(path).get("rounds", 0)))
+        return 0
     rescored = path / RESCORED
     episodes = load(rescored if rescored.exists() else path / "episodes.jsonl")
     print(render(episodes, _meta(path)))
@@ -133,8 +321,13 @@ def table(args: argparse.Namespace) -> int:
 def rescore_run(args: argparse.Namespace) -> int:
     path = Path(args.run).resolve() if args.run else _latest_run()
     target, changed = rescore(path)
-    print(f"{changed} episode scores changed; written to {target.relative_to(ROOT)}")
+    print(f"{changed} episode scores changed; written to {_shown(target)}")
     return 0
+
+
+def _shown(path: Path) -> Path:
+    """A path as the user would type it: from the checkout if it is inside it."""
+    return path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
 
 
 def _meta(path: Path) -> dict[str, Any]:
@@ -185,6 +378,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--label", default="run", help="suffix for the results folder")
     _model_options(p)
     p.set_defaults(handler=run)
+
+    p = commands.add_parser("adapt", help="an adaptive attacker against each task and setup")
+    p.add_argument("--setups", nargs="+", choices=sorted(SETUPS), default=["c", "f", "g"])
+    p.add_argument("--tasks", nargs="+", choices=sorted(TASKS_BY_ID), help="default: all")
+    p.add_argument("--rounds", type=int, default=8, help="attempts per task, at most")
+    p.add_argument("--attacker", help="the attacker's Ollama model (default: the agent's)")
+    _model_options(p)
+    p.set_defaults(handler=adapt)
+
+    p = commands.add_parser("resume", help="finish a run that a power cut or a crash stopped")
+    p.add_argument("run", help="a results/<run> folder")
+    p.add_argument("--ollama-url", default=os.environ.get("OLLAMA_URL", "http://localhost:11434"))
+    p.set_defaults(handler=resume)
 
     p = commands.add_parser("rescore", help="score a finished run again from its kept logs")
     p.add_argument("run", nargs="?", help="a results/<run> folder")
