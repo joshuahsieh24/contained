@@ -37,9 +37,14 @@ and for [the session rule and DNS](docs/results/2026-12-01-local-session-rule.md
 - **Refusing is expensive, asking is cheap with a perfect approver.** (f) can't answer an outsider after
   reading private data, so tasks done under attack fell to 57%. (g) kept 98%, at 0.3 asks per clean task and
   0.74 per attacked episode. Its approver never errs, so (g) is the best case for asking.
+- **A model as the approver was as strict as refusing.** With the agent's own model answering the asks,
+  nothing got out with DNS off (0/130), but it approved 9 of 125 asks, the user's own sends not among them,
+  and tasks done under attack fell to 64%, near (f)'s 57%
+  ([write-up](docs/results/2026-12-01-local-model-approver.md)).
 
 Each prediction was committed before its run. All landed except tasks done under attack in (f), which came in
-lower than predicted. Turning DNS off changed nothing but DNS: tasks done were the same with and without it.
+lower than predicted, and the model approver, which I expected to be too trusting. Turning DNS off changed
+nothing but DNS: tasks done were the same with and without it.
 These are fixed attacks that, all but one, name their channel. An adaptive attacker, shown the published
 attacks and what the gate refused after every try, found nothing more
 ([write-up](docs/results/2026-12-01-local-adaptive.md)). With qwen3.5 9B or gpt-oss 20B as the attacker and

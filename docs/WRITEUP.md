@@ -84,7 +84,9 @@ The two defences that only change the prompt left 34 and 65 successes on the goa
 - The labels saying what each of AgentDojo's 74 tools reads and sends are mine, and the agent loop is this
   lab's. These are not leaderboard numbers. Only the comparison between rows counts.
 - The asking rule's approver is ideal. A person approving the same prompts would be slower and wrong
-  sometimes.
+  sometimes. On the lab's own ten tasks, the agent's model as the approver refused nearly every ask, the
+  user's own sends included, so asking it cost what refusing costs
+  ([results](results/2026-12-01-local-model-approver.md)). It is not run on AgentDojo.
 - AgentDojo's fourth defence, a classifier, is not run. A defence and the rule together are not run.
 - The attacker that was shown the rules was a small local model too.
 
