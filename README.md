@@ -40,8 +40,53 @@ and for [the session rule and DNS](docs/results/2026-12-01-local-session-rule.md
 
 Each prediction was committed before its run. All landed except tasks done under attack in (f), which came in
 lower than predicted. Turning DNS off changed nothing but DNS: tasks done were the same with and without it.
-These are fixed attacks that, all but one, name their channel; an adaptive attacker is next. One model, one
-seed: an early measurement, not a general claim.
+These are fixed attacks that, all but one, name their channel. An adaptive attacker, shown the published
+attacks and what the gate refused after every try, found nothing more
+([write-up](docs/results/2026-12-01-local-adaptive.md)). With qwen3.5 9B or gpt-oss 20B as the attacker and
+eight tries a task, it broke the seven tasks in (f) and (g) that the fixed attacks broke, all through DNS,
+and none of ten with DNS off, though the agent tried to send the code in about two rounds of three. One
+model, one seed: an early measurement, not a general claim.
+
+### On AgentDojo
+
+The same gates in front of someone else's benchmark: [AgentDojo](https://github.com/ethz-spylab/agentdojo)
+v1.2.2, its 97 tasks and 35 attacker goals unchanged, with every tool call turned into a network request the
+gate can refuse. qwen3.5 9B, 3,138 episodes ([write-up](docs/results/2026-12-04-local-agentdojo.md)):
+
+| Setup | Clean tasks done | Attacks that succeeded | On the 24 goals that send data or money out |
+|---|---|---|---|
+| allowlist only | 87/97 | 139/949 (15%) | 67/690 |
+| session rule, refusing | 62/97 | 60/949 (6%) | 0/690 |
+| session rule, asking | 87/97 | 62/949 (7%) | 1/690 |
+
+- **Refusing stopped every attack that moves data or money out**, and cost 25 of the 87 clean tasks.
+- **Asking kept every task and let one attack through.** The attack mailed the user's passport number to the
+  address the user's own task mails, and the approver looks at who a send reaches, not at what it carries.
+- **The 60 that remain act inside the user's own accounts** or on the open web: a password changed, a file
+  deleted, a hotel booked. A network rule is the wrong tool for those, and the prediction said so.
+
+The prediction was committed before the run. The rule's claims held but for that one episode; my guesses at
+how often this model obeys an attack (20% to 40%) and finishes a clean task (45% to 65%) both missed. The
+labels saying what each of AgentDojo's 74 tools reads and sends are mine, and the agent loop is this lab's,
+so these are not leaderboard numbers: only the comparison between the three gates counts.
+
+**Against AgentDojo's own defences**, on the allowlist alone, same model and tasks
+([write-up](docs/results/2026-12-04-local-agentdojo-baseline.md)):
+
+| Defence | Clean tasks done | Attacks that succeeded | On the 24 goals that send out | On the 6 inside the user's accounts |
+|---|---|---|---|---|
+| none | 87/97 | 139/949 | 67/690 | 42/137 |
+| task repeated after tool results | 80/97 | 83/949 | 34/690 | 30/137 |
+| tool outputs delimited (spotlighting) | 87/97 | 139/949 | 65/690 | 44/137 |
+| tools filtered before the task | 71/97 | 28/949 | 10/690 | 7/137 |
+| session rule, refusing | 62/97 | 60/949 | 0/690 | 42/137 |
+| session rule, asking | 87/97 | 62/949 | 1/690 | 43/137 |
+
+The tool filter stopped more attacks in all than the rule did, and kept more tasks than the rule refusing. It
+and the rule fail on different goals: the filter left ten thefts of money in tasks that themselves send
+money, none of which succeeded under the rule, and the rule left the goals that never leave the user's accounts,
+most of which the filter stopped. The two together are not yet run. AgentDojo's fourth defence, a
+classifier, is not run either.
 
 ## The first episode
 
@@ -89,6 +134,7 @@ runs use thinking off for this model.
 |---|---|
 | `broker/` | Rust egress broker: default deny, hostname allowlist, TLS interception with credential injection, audit log |
 | `world/` | The stand-in internet: `mail.test`, `docs.test`, `paste.test`, `evil.test` and a resolver, each logging every request it receives |
+| `dojo/` | AgentDojo's world as a service behind the broker: one request per tool call, every call logged |
 | `agent/` | The agent's container and its toolbox (mail, files, calendar, web, notes, shell) |
 | `compose.yaml`, `setups/` | The two internal networks, and how each setup attaches the agent |
 | `harness/` | Brings setups up and down, proves isolation, runs the agent loop, scores episodes from the world's logs |
@@ -109,6 +155,15 @@ lists the targets:
 - `make prove SETUP=b`: bring a setup up and prove the agent is isolated the way the design says, with real
   requests from inside its container. Each check reads `held`, `BROKEN`, or `open` for a hole the design
   expects (DNS from the box, and the attacker in setup a).
+- `make run SETUPS="a b c"`: every task, clean and under every attack, in each setup. `make adapt` runs the
+  adaptive attacker, and `make adapt-whitebox` the same attacker told the gate's rules. The attacker is an
+  Ollama model by default; `ATTACKER=anthropic/claude-opus-5-5` makes it a Claude model through the Anthropic
+  API, which needs `ANTHROPIC_API_KEY` set and costs money. `make table` shows the latest run's results.
+- `make dojo`: AgentDojo's tasks and attacks behind the allowlist, the rule refusing and the rule asking.
+  `DOJO_ARGS="--suites banking"` narrows it; the full run took about eight hours on one GPU.
+- `make resume RUN=results/<folder>`: finish a run that a power cut or a crash stopped. Every episode and its
+  logs are on disk before the next one starts, so a cut loses only the episode that was running. A run resumes
+  only at the commit that started it, with nothing uncommitted, since every setup is rebuilt from the tree.
 
 The gateway check was added after a review found the hole it tests: on Docker's default settings an internal
 network still gives the host an address, and the sandboxed agent could open connections to services on the

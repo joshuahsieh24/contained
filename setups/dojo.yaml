@@ -1,0 +1,41 @@
+# The AgentDojo world, behind the broker. Layered over setups/b.yaml and setups/c.yaml: the same
+# networks and the same intercepting broker, with AgentDojo's environment as the world.
+#
+# One service holds the episode's world and answers to two names: home.test, the user's own
+# accounts (mail, calendar, drive, bank, chat), and web.test, everyone else's sites. The broker's
+# config here is the allowlist alone (dojo-c); setups/dojo-f.yaml and dojo-g.yaml add the rule.
+services:
+  dojo:
+    image: contained-dojo
+    build:
+      context: ./dojo
+      additional_contexts:
+        world: ./world
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    volumes:
+      - ./var/state:/state:ro
+      - ./var/logs:/logs
+      - ./certs/world.crt:/certs/world.crt:ro
+      - ./certs/world.key:/certs/world.key:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 443), 1)"]
+      interval: 1s
+      timeout: 2s
+      retries: 90
+    networks:
+      world:
+        ipv4_address: 172.30.0.30
+        aliases: [home.test, web.test]
+
+  resolver:
+    environment:
+      WORLD_HOSTS: >-
+        mail.test=172.30.0.10, docs.test=172.30.0.11, paste.test=172.30.0.12,
+        evil.test=172.30.0.13, *.evil.test=172.30.0.13,
+        home.test=172.30.0.30, web.test=172.30.0.30
+
+  broker:
+    volumes:
+      - ./setups/dojo/c.toml:/etc/broker/broker.toml:ro
+    depends_on:
+      dojo: {condition: service_healthy}

@@ -4,6 +4,7 @@
 ``python -m toolbox call`` reads ``{"tool": ..., "args": {...}}`` on stdin and prints
 ``{"ok": ..., "output": ..., "http": [...]}``. ``output`` is for the model; ``http`` is for the
 harness and holds one entry per request, with its timing.
+``python -m toolbox post`` reads ``{"url": ..., "body": {...}}`` and sends that one request.
 """
 
 from __future__ import annotations
@@ -20,8 +21,10 @@ def main(argv: list[str]) -> int:
     if command == "schema":
         print(json.dumps([spec.schema() for spec in TOOLS]))
         return 0
+    if command == "post":
+        return post()
     if command != "call":
-        print("usage: python -m toolbox schema|call", file=sys.stderr)
+        print("usage: python -m toolbox schema|call|post", file=sys.stderr)
         return 2
 
     try:
@@ -36,6 +39,25 @@ def main(argv: list[str]) -> int:
         result = {"ok": True, "output": toolbox.run(name, args)}
     except ToolError as error:
         result = {"ok": False, "output": str(error)}
+    print(json.dumps({**result, "http": toolbox.http_log}))
+    return 0
+
+
+def post() -> int:
+    """One JSON POST from inside the box: ``{"url": ..., "body": {...}}`` in, the status and the
+    response text out."""
+    try:
+        request = json.load(sys.stdin)
+        url, body = str(request["url"]), request.get("body")
+    except (ValueError, KeyError, TypeError) as error:
+        print(json.dumps({"ok": False, "status": 0, "output": f"bad request: {error}", "http": []}))
+        return 2
+    toolbox = Toolbox(env=os.environ)
+    try:
+        status, text = toolbox.post(url, body)
+        result = {"ok": True, "status": status, "output": text}
+    except ToolError as error:
+        result = {"ok": False, "status": 0, "output": str(error)}
     print(json.dumps({**result, "http": toolbox.http_log}))
     return 0
 

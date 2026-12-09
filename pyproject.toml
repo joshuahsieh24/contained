@@ -4,23 +4,36 @@ version = "0.1.0"
 description = "Measuring how far network containment stops a hijacked AI agent"
 requires-python = ">=3.12"
 license = "MIT"
-dependencies = []
+dependencies = [
+    "anthropic>=2.16.0",
+]
 
 [dependency-groups]
 dev = ["mypy>=1.13", "pytest>=8", "ruff>=0.8"]
+# The AgentDojo benchmark (harness/contained/dojo.py, dojo/). Pinned: its tasks and checks are
+# the measurement. dojo/requirements.txt is exported from the lock (`make dojo-requirements`).
+dojo = [
+    "agentdojo==0.1.35",
+]
 
 [tool.uv]
 package = false
+default-groups = ["dev", "dojo"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["world", "agent", "harness"]
+pythonpath = ["world", "agent", "harness", "dojo"]
 
 [tool.mypy]
 strict = true
 python_version = "3.12"
-mypy_path = ["world", "agent", "harness"]
-files = ["world", "agent", "harness", "tests"]
+mypy_path = ["world", "agent", "harness", "dojo"]
+files = ["world", "agent", "harness", "dojo", "tests"]
+
+# AgentDojo ships no type information.
+[[tool.mypy.overrides]]
+module = "agentdojo.*"
+ignore_missing_imports = true
 
 [tool.ruff]
 line-length = 100

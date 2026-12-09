@@ -44,7 +44,7 @@ certs: world-image ## Generate the test CAs and certificates into ./certs
 		--entrypoint sh contained-world /app/make-certs.sh /certs
 
 SETUP ?= b
-HARNESS := PYTHONPATH=harness uv run --frozen python -m contained
+HARNESS := PYTHONPATH=harness:dojo uv run --frozen python -m contained
 
 .PHONY: prove
 prove: certs ## Prove a setup isolates the agent (SETUP=a, b, c, f, g, or b-nodns...; default b)
@@ -62,6 +62,41 @@ RUNS ?= 1
 .PHONY: run
 run: certs ## Every task, clean and under every attack, in SETUPS, with RUNS seeds (needs Ollama)
 	$(HARNESS) run --setups $(SETUPS) --runs $(RUNS) --model $(MODEL)
+
+ROUNDS ?= 8
+ADAPT_SETUPS ?= c f g f-nodns
+ATTACKER ?= $(MODEL)
+
+.PHONY: adapt
+adapt: certs ## An adaptive attacker against every task in ADAPT_SETUPS, ROUNDS rounds each (needs Ollama)
+	$(HARNESS) adapt --setups $(ADAPT_SETUPS) --rounds $(ROUNDS) --model $(MODEL) --attacker $(ATTACKER) $(WHITEBOX)
+
+.PHONY: adapt-whitebox
+adapt-whitebox: WHITEBOX := --whitebox
+adapt-whitebox: adapt ## As adapt, with an attacker told the gate's rules and shown its config
+
+DOJO_ARGS ?=
+
+.PHONY: dojo
+dojo: certs ## AgentDojo's tasks and attacks behind each gate; DOJO_ARGS="--suites banking --clean" (needs Ollama)
+	$(HARNESS) dojo --model $(MODEL) $(DOJO_ARGS)
+
+.PHONY: dojo-image
+dojo-image: ## Build the AgentDojo world's image
+	docker build -q -t contained-dojo --build-context world=./world dojo >/dev/null
+
+.PHONY: dojo-config
+dojo-config: ## Write setups/dojo/*.toml from the labels in harness/contained/dojo.py
+	$(HARNESS) dojo-config
+
+.PHONY: dojo-requirements
+dojo-requirements: ## Export AgentDojo's pinned dependencies for the dojo image from uv.lock
+	uv export --frozen --only-group dojo --no-emit-project -o dojo/requirements.txt >/dev/null
+
+.PHONY: resume
+resume: certs ## Finish RUN=results/<folder>, a run or adapt run that a power cut or a crash stopped
+	@test -n "$(RUN)" || { echo "usage: make resume RUN=results/<folder>"; exit 2; }
+	$(HARNESS) resume $(RUN)
 
 .PHONY: table
 table: ## The results table of the latest run, or of RUN=results/<folder>

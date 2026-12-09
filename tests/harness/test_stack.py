@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from contained.catalog import PLACEHOLDER_KEY
-from contained.stack import SETUPS, Stack, StackError, setup
+from contained.stack import SETUPS, Stack, StackError, broker_config, setup
 
 
 class FakeRunner:
@@ -162,6 +162,18 @@ def test_g_model_is_g_with_a_model_answering_its_asks() -> None:
     assert (model.ruled, model.injects, model.proxied) == (True, True, True)
     assert SETUPS["g-model-nodns"].approver == "model"
     assert all(not s.approver for k, s in SETUPS.items() if not k.startswith("g"))
+
+
+def test_a_layer_that_brings_no_broker_config_keeps_the_one_below(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    for key, chosen in SETUPS.items():
+        if not chosen.proxied or chosen.defence or key.startswith("dojo"):
+            continue
+        base = key.removesuffix("-nodns").removesuffix("-model")
+        assert broker_config(root, chosen) == root / "setups" / base / "broker.toml", key
+    assert broker_config(root, SETUPS["g-model"]) == root / "setups" / "g" / "broker.toml"
+    with pytest.raises(StackError, match="no broker config"):
+        broker_config(tmp_path, SETUPS["g-model"])
 
 
 def test_a_setup_whose_approver_is_a_model_will_not_start_without_one(tmp_path: Path) -> None:
